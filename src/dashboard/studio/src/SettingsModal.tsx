@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BrainCircuit, Cpu, RotateCcw, Save } from "lucide-react";
+import { Bot, BrainCircuit, Cpu, RotateCcw, Save } from "lucide-react";
 import { Button, Empty, Modal, Tag } from "./ui";
 import { fetchJson, postJson, type LocalSettingsPayload } from "./api";
 
@@ -11,6 +11,11 @@ const DEFAULTS = {
   jev_base_url: "",
   jev_model: "typesafe/jev-preview",
   wiki_vault_dir: "",
+  director_enabled: false,
+  director_cooldown_minutes: 45,
+  director_max_runs_per_day: 8,
+  director_min_new_evals: 16,
+  director_turn_timeout_sec: 480,
 };
 
 export function SettingsModal({
@@ -34,6 +39,10 @@ export function SettingsModal({
   const [jevBaseUrl, setJevBaseUrl] = useState(DEFAULTS.jev_base_url);
   const [jevModel, setJevModel] = useState(DEFAULTS.jev_model);
   const [wikiVaultDir, setWikiVaultDir] = useState(DEFAULTS.wiki_vault_dir);
+  const [directorEnabled, setDirectorEnabled] = useState(DEFAULTS.director_enabled);
+  const [directorCooldown, setDirectorCooldown] = useState(String(DEFAULTS.director_cooldown_minutes));
+  const [directorMaxRuns, setDirectorMaxRuns] = useState(String(DEFAULTS.director_max_runs_per_day));
+  const [directorMinEvals, setDirectorMinEvals] = useState(String(DEFAULTS.director_min_new_evals));
 
   useEffect(() => {
     if (!open) return;
@@ -50,6 +59,10 @@ export function SettingsModal({
         setJevBaseUrl(s.jev_base_url || DEFAULTS.jev_base_url);
         setJevModel(s.jev_model || DEFAULTS.jev_model);
         setWikiVaultDir(s.wiki_vault_dir || DEFAULTS.wiki_vault_dir);
+        setDirectorEnabled(Boolean(s.director_enabled));
+        setDirectorCooldown(String(s.director_cooldown_minutes ?? DEFAULTS.director_cooldown_minutes));
+        setDirectorMaxRuns(String(s.director_max_runs_per_day ?? DEFAULTS.director_max_runs_per_day));
+        setDirectorMinEvals(String(s.director_min_new_evals ?? DEFAULTS.director_min_new_evals));
         setHasEnvFile(Boolean(s.has_env_file));
       })
       .catch((e) => {
@@ -71,6 +84,10 @@ export function SettingsModal({
     setJevBaseUrl(DEFAULTS.jev_base_url);
     setJevModel(DEFAULTS.jev_model);
     setWikiVaultDir(DEFAULTS.wiki_vault_dir);
+    setDirectorEnabled(DEFAULTS.director_enabled);
+    setDirectorCooldown(String(DEFAULTS.director_cooldown_minutes));
+    setDirectorMaxRuns(String(DEFAULTS.director_max_runs_per_day));
+    setDirectorMinEvals(String(DEFAULTS.director_min_new_evals));
     setError("");
   };
 
@@ -87,6 +104,10 @@ export function SettingsModal({
         jev_base_url: jevBaseUrl.trim(),
         jev_model: jevModel.trim(),
         wiki_vault_dir: wikiVaultDir.trim(),
+        director_enabled: directorEnabled,
+        director_cooldown_minutes: Number(directorCooldown),
+        director_max_runs_per_day: Number(directorMaxRuns),
+        director_min_new_evals: Number(directorMinEvals),
       });
       onSaved(saved);
       onClose();
@@ -202,6 +223,70 @@ export function SettingsModal({
                 value={wikiVaultDir}
                 onChange={(e) => setWikiVaultDir(e.target.value)}
                 placeholder="runs/vault"
+              />
+            </label>
+          </section>
+
+          <section className="studio-settings-sec">
+            <div className="studio-settings-sec-head">
+              <Bot size={14} />
+              <span>自主科研主脑（Director Autopilot 事件唤醒）</span>
+              <Tag color={directorEnabled ? "green" : "neutral"}>
+                {directorEnabled ? "已开启" : "已暂停"}
+              </Tag>
+            </div>
+
+            <label className="studio-settings-switch">
+              <div>
+                <strong>启用事件驱动自动唤醒（0-Token 水位闸门）</strong>
+                <small>仅在有 OPEN 议程、空闲 GPU 饥饿或新评价达阈值时唤醒 pi；无增量不耗 Token</small>
+              </div>
+              <input
+                type="checkbox"
+                checked={directorEnabled}
+                onChange={(e) => setDirectorEnabled(e.target.checked)}
+              />
+            </label>
+
+            <div className="studio-settings-row2">
+              <label className="studio-settings-field">
+                <span>最小冷却间隔（分钟，10–720）</span>
+                <input
+                  type="number"
+                  min={10}
+                  max={720}
+                  step={5}
+                  className="mono"
+                  value={directorCooldown}
+                  onChange={(e) => setDirectorCooldown(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="studio-settings-field">
+                <span>每日唤醒硬上限（次/24h）</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={48}
+                  step={1}
+                  className="mono"
+                  value={directorMaxRuns}
+                  onChange={(e) => setDirectorMaxRuns(e.target.value)}
+                  required
+                />
+              </label>
+            </div>
+            <label className="studio-settings-field">
+              <span>新官方评价唤醒阈值（条）</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                step={1}
+                className="mono"
+                value={directorMinEvals}
+                onChange={(e) => setDirectorMinEvals(e.target.value)}
+                required
               />
             </label>
           </section>

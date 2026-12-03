@@ -322,7 +322,8 @@ def run_sandboxed_rsi_experiment(
                 wiki_ref=wiki_ref,
                 coalesce_pending=False,
             )
-            update_proposal(store, prop_id, review_snapshot_id=int(review_snap["id"]))
+            if review_snap is not None:
+                update_proposal(store, prop_id, review_snapshot_id=int(review_snap["id"]))
 
         res = {
             "verification_status": "AB_PASSED",

@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 from pathlib import Path
+import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -464,6 +465,13 @@ def create_dashboard_server(
             if path == "/api/evolution/archive":
                 st = (qs.get("status") or [None])[0]
                 return self._json({"archive": list_archive(store, status=st, limit=60)})
+            if path == "/api/director/status":
+                from src.director import evaluate_wake_gate
+
+                return self._json({
+                    "gate": evaluate_wake_gate(project_root, store, mem),
+                    "runs": store.list_director_runs(limit=15),
+                })
             if path == "/api/wiki/tree":
                 vdir = ensure_vault_initialized(project_root)
                 idx = WikiIndex(resolve_wiki_index_db(project_root))
@@ -548,6 +556,7 @@ def create_dashboard_server(
                 "/api/evolution/policy",
                 "/api/evolution/agendas/update",
                 "/api/wiki/write",
+                "/api/director/trigger",
             }
             if path not in allowed_post:
                 return self._json({"error": f"Not found: {path}"}, status=HTTPStatus.NOT_FOUND)
@@ -609,6 +618,27 @@ def create_dashboard_server(
                     )
                     sync = WikiIndex(resolve_wiki_index_db(project_root)).sync(vdir)
                     return self._json({"ok": True, "note": note, "sync": sync}, status=HTTPStatus.OK)
+                if path == "/api/director/trigger":
+                    from src.director import evaluate_wake_gate, run_director_once
+
+                    force = bool(payload.get("force", True))
+                    gate = evaluate_wake_gate(project_root, store, mem, force=force)
+                    if gate.get("block_reason") == "ALREADY_RUNNING":
+                        return self._json({"started": False, "reason": "ALREADY_RUNNING", "gate": gate}, status=HTTPStatus.OK)
+
+                    def _bg_turn() -> None:
+                        try:
+                            run_director_once(
+                                project_root,
+                                FlywheelStore(fw_root / "flywheel.sqlite"),
+                                MemoryStore(fw_root / "memory.sqlite"),
+                                force=force,
+                            )
+                        except Exception:
+                            pass
+
+                    threading.Thread(target=_bg_turn, daemon=True, name="director-manual-turn").start()
+                    return self._json({"started": True, "gate": gate}, status=HTTPStatus.OK)
             except (UnicodeDecodeError, json.JSONDecodeError, ValueError, KeyError) as exc:
                 return self._json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 

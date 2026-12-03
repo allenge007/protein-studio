@@ -439,8 +439,67 @@ export interface LocalSettingsPayload {
   jev_base_url: string;
   jev_model: string;
   wiki_vault_dir?: string;
+  director_enabled?: boolean;
+  director_cooldown_minutes?: number;
+  director_max_runs_per_day?: number;
+  director_min_new_evals?: number;
+  director_turn_timeout_sec?: number;
+  director_model?: string;
   has_env_file?: boolean;
   settings_path?: string;
+}
+
+export interface DirectorGate {
+  should_wake: boolean;
+  block_reason?: string | null;
+  triggers: string[];
+  trigger_reason: string;
+  enabled: boolean;
+  metrics: {
+    total_predictions: number;
+    new_evals_since_watermark: number;
+    min_new_evals: number;
+    open_agendas: number;
+    idle_targets: string[];
+    free_eligible_gpus: number;
+    min_idle_gpus: number;
+    new_converged_arms: number;
+    runs_24h: number;
+    max_runs_per_day: number;
+    tokens_24h: number;
+    rolling_tokens_per_eval: number;
+    max_tokens_per_eval: number;
+    cooldown_minutes: number;
+    cooldown_remaining_min: number;
+  };
+}
+
+export interface DirectorRunItem {
+  run_id: string;
+  status: string;
+  trigger_reason: string;
+  conclusion: string;
+  actions: {
+    new_arms?: string[];
+    touched_wiki?: string[];
+    concepts_delta?: number;
+    agendas_closed?: number;
+    tool_calls?: string[];
+    reported_actions?: string[];
+  };
+  tokens_input: number;
+  tokens_output: number;
+  tokens_total: number;
+  duration_sec: number;
+  exit_code?: number | null;
+  log_relpath?: string | null;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface DirectorStatusPayload {
+  gate: DirectorGate;
+  runs: DirectorRunItem[];
 }
 
 export function assetUrl(relpath: string): string {

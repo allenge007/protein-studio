@@ -1,10 +1,11 @@
 import { useId, useMemo, useState } from "react";
-import { BookOpen, Cpu, GitBranch, Server, Sliders, Sparkles, Zap } from "lucide-react";
+import { BookOpen, Bot, Cpu, GitBranch, Play, Server, Sliders, Sparkles, Zap } from "lucide-react";
 import { Button, Empty, Meter, Panel, SearchField, Segments, Stat, Tag, useToast } from "./ui";
 import {
   postJson,
   useApiResource,
   type ClusterSnapshot,
+  type DirectorStatusPayload,
   type EngineScorecard,
   type EvolutionProposalItem,
   type ResearchAgendaItem,
@@ -72,13 +73,34 @@ export function RsiComputeView({
     20000,
     epoch + localEpoch,
   );
+  const { data: directorData } = useApiResource<DirectorStatusPayload>(
+    "/api/director/status",
+    10000,
+    epoch + localEpoch,
+  );
   const [updatingPolicy, setUpdatingPolicy] = useState(false);
+  const [triggeringDirector, setTriggeringDirector] = useState(false);
 
   const policy = policyData?.policy;
   const engines = policyData?.engines || [];
   const agendas = agendaData?.agendas || [];
   const openAgendas = agendas.filter((a) => a.status === "OPEN");
   const archive = archiveData?.archive || [];
+  const dirGate = directorData?.gate;
+  const dirRuns = directorData?.runs || [];
+
+  const handleTriggerDirector = async () => {
+    setTriggeringDirector(true);
+    try {
+      const res = await postJson<{ started?: boolean; reason?: string }>("/api/director/trigger", { force: true });
+      setLocalEpoch((n) => n + 1);
+      toast(res.started ? "已异步唤醒一轮 Pi 科研复盘（不阻塞 GPU Worker）" : `未启动：${res.reason || "已有回合运行中"}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "唤醒 Director 失败");
+    } finally {
+      setTriggeringDirector(false);
+    }
+  };
 
   const nudgeGenRatio = async (delta: number) => {
     if (!policy) return;
@@ -202,6 +224,100 @@ export function RsiComputeView({
           </Panel>
         ))}
       </section>
+
+      {/* Event-Driven Research Director Autopilot & Audit Trail */}
+      <Panel
+        title="自主科研主脑（Director Autopilot）事件唤醒与透明审计"
+        subtitle="0-Token 科学事件水位闸门 · 单飞异步不阻塞 GPU Worker · 全部记忆与策略变更走 Horon Post-Commit + Rollback"
+        action={
+          <div className="actions">
+            {dirGate && (
+              <Tag color={dirGate.enabled ? "green" : "neutral"}>
+                {dirGate.enabled ? "自动唤醒：开启" : "自动唤醒：暂停（⚙️ 设置可开）"}
+              </Tag>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={triggeringDirector || dirGate?.block_reason === "ALREADY_RUNNING"}
+              onClick={() => void handleTriggerDirector()}
+            >
+              <Play size={13} />
+              <span>{dirGate?.block_reason === "ALREADY_RUNNING" ? "复盘进行中…" : "立即唤醒一轮复盘"}</span>
+            </Button>
+          </div>
+        }
+      >
+        {dirGate && (
+          <div className="delivery-cost-pills" style={{ marginBottom: dirRuns.length ? 12 : 0 }}>
+            <span>
+              <Bot size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+              闸门状态: <b className="mono">{dirGate.should_wake ? `READY (${dirGate.trigger_reason})` : dirGate.block_reason || "IDLE"}</b>
+            </span>
+            <span>
+              24h 唤醒: <b className="mono">{dirGate.metrics.runs_24h} / {dirGate.metrics.max_runs_per_day}</b>
+            </span>
+            <span>
+              24h Token: <b className="mono">{dirGate.metrics.tokens_24h.toLocaleString()}</b>
+            </span>
+            <span>
+              空闲卡 / 空置靶点: <b className="mono">{dirGate.metrics.free_eligible_gpus} GPU / {dirGate.metrics.idle_targets.length} 靶点</b>
+            </span>
+            <span>
+              新增评价水位: <b className="mono">{dirGate.metrics.new_evals_since_watermark} / {dirGate.metrics.min_new_evals}</b>
+            </span>
+            {dirGate.metrics.cooldown_remaining_min > 0 && (
+              <span>
+                冷却剩余: <b className="mono">{dirGate.metrics.cooldown_remaining_min}m</b>
+              </span>
+            )}
+          </div>
+        )}
+        {!dirRuns.length ? (
+          <Empty>暂无 Director 唤醒记录（点击右上角「立即唤醒一轮复盘」或在 ⚙️ 设置中开启事件驱动自动唤醒）</Empty>
+        ) : (
+          <div className="fw-table-wrap">
+            <table className="fw-table">
+              <thead>
+                <tr>
+                  <th>状态</th>
+                  <th>触发原因</th>
+                  <th>一句话科研结论</th>
+                  <th>实际产出</th>
+                  <th className="num">Token / 耗时</th>
+                  <th className="num">时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dirRuns.slice(0, 8).map((r) => {
+                  const acts = r.actions || {};
+                  const parts: string[] = [];
+                  if (acts.new_arms?.length) parts.push(`+${acts.new_arms.length} 臂`);
+                  if (acts.touched_wiki?.length) parts.push(`${acts.touched_wiki.length} Wiki`);
+                  if (acts.concepts_delta) parts.push(`${acts.concepts_delta > 0 ? "+" : ""}${acts.concepts_delta} 记忆`);
+                  if (acts.agendas_closed) parts.push(`结单 ${acts.agendas_closed} 议程`);
+                  return (
+                    <tr key={r.run_id}>
+                      <td>
+                        <Tag status={r.status} />
+                      </td>
+                      <td className="mono" style={{ fontSize: 11 }}>{r.trigger_reason}</td>
+                      <td>{r.conclusion || "—"}</td>
+                      <td className="mono" style={{ fontSize: 11, color: "var(--muted-foreground)" }}>
+                        {parts.length ? parts.join(" · ") : "只读巡检"}
+                      </td>
+                      <td className="num mono" style={{ fontSize: 11 }}>
+                        {r.tokens_total > 0 ? r.tokens_total.toLocaleString() : "—"} / {r.duration_sec.toFixed(0)}s
+                      </td>
+                      <td className="num mono" style={{ fontSize: 11 }}>{fmtTime(r.started_at)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
 
       <Panel
         title="动态策略与 Gen:Eval 算力配比（E1 自适应控制）"

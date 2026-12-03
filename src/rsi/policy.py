@@ -97,7 +97,7 @@ def apply_or_stage_policy_shift(
     require_approval: bool | None = None,
     wiki_ref: str | None = None,
 ) -> dict[str, Any]:
-    """Apply gentle policy adjustments immediately (with reversible snapshot) or stage major shifts for review."""
+    """Apply bounded policy shifts immediately (Horon Post-Commit + 1-click Rollback), or stage if require_approval=True."""
     before = load_strategy_policy(store)
     merged = deepcopy(before)
     for k, v in (patch or {}).items():
@@ -112,7 +112,7 @@ def apply_or_stage_policy_shift(
     if after == before:
         return {"changed": False, "applied": False, "policy": before, "review": None}
 
-    needs_approval = bool(require_approval) if require_approval is not None else _is_major_policy_shift(before, after)
+    needs_approval = bool(require_approval)
 
     review_snap = None
     if needs_approval:

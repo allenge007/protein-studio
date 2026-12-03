@@ -723,9 +723,16 @@ class MemoryStore:
         evidence: dict[str, Any] | None = None,
         wiki_ref: str | None = None,
         coalesce_pending: bool = True,
-    ) -> dict[str, Any]:
-        """Record a Horon pre-mutation baseline snapshot (keeps earliest unapproved before_json on repeated edits)."""
+    ) -> dict[str, Any] | None:
+        """Record a Horon pre-mutation baseline snapshot (keeps earliest unapproved before_json on repeated edits).
+
+        Invariant: never leave a 0-diff pending review snapshot. If a direct edit has
+        ``before == after`` or a coalesced edit reverts back to the original baseline
+        (``A -> B -> A``), the pending snapshot is skipped/auto-cancelled and ``None`` is returned.
+        """
         now = utc_now()
+        after_canon = json.dumps(after, sort_keys=True, ensure_ascii=False)
+        before_canon = json.dumps(before, sort_keys=True, ensure_ascii=False) if before is not None else None
         with self.transaction() as db:
             existing = None
             if coalesce_pending:
@@ -739,6 +746,15 @@ class MemoryStore:
                 ).fetchone()
             if existing is not None:
                 sid = int(existing["id"])
+                orig_before = json.loads(existing["before_json"]) if existing["before_json"] else None
+                orig_before_canon = (
+                    json.dumps(orig_before, sort_keys=True, ensure_ascii=False)
+                    if orig_before is not None
+                    else None
+                )
+                if orig_before_canon is not None and after_canon == orig_before_canon:
+                    db.execute("DELETE FROM review_snapshots WHERE id=?", (sid,))
+                    return None
                 db.execute(
                     """
                     UPDATE review_snapshots SET
@@ -758,6 +774,8 @@ class MemoryStore:
                     ),
                 )
             else:
+                if before_canon is not None and after_canon == before_canon:
+                    return None
                 cur = db.execute(
                     """
                     INSERT INTO review_snapshots(
@@ -781,7 +799,7 @@ class MemoryStore:
                     ),
                 )
                 sid = int(cur.lastrowid)
-        return self.get_review(sid)  # type: ignore[return-value]
+        return self.get_review(sid)
 
     def stage_or_apply_concept(
         self,
@@ -803,18 +821,17 @@ class MemoryStore:
         rationale: str = "",
         wiki_ref: str | None = None,
     ) -> dict[str, Any]:
-        """Tiered Horon Review Commit write:
-        - Low-risk (plain/sensor/logic): apply immediately + record post_commit snapshot for 1-click rollback.
-        - High-leverage (guard/trigger or require_approval=True): stage as pre_approval until human approves.
+        """Authentic Horon Optimistic Post-Commit Review write:
+        - Default (require_approval=False/None): apply neural concept immediately (including guard/sensor/trigger)
+          and record a reversible ``post_commit`` baseline snapshot for human Commit or 1-click Rollback.
+        - Opt-in (require_approval=True): stage as ``pre_approval`` until human explicitly approves.
         """
         existing = self.get_concept(name)
         before_snap = self._snapshot_concept_payload(existing)
-        is_high_leverage = bool(require_approval) if require_approval is not None else (
-            role in {"guard", "trigger"} or tool_guard is not None or policy_trigger is not None
-        )
+        is_pre_approval = bool(require_approval)
         action_kind = "update" if existing is not None else "create"
 
-        if is_high_leverage:
+        if is_pre_approval:
             final_wtr = when_to_read if when_to_read else str((existing or {}).get("when_to_read") or "")
             if append_content and existing and content:
                 prev_c = str(existing.get("content") or "").rstrip()
@@ -880,6 +897,13 @@ class MemoryStore:
             evidence=evidence,
             append_content=append_content,
         )
+        if tool_guard:
+            self.upsert_tool_guard(
+                concept["id"],
+                tool=str(tool_guard["tool"]),
+                args_pattern=str(tool_guard.get("args_pattern") or ""),
+                action=str(tool_guard.get("action") or "block"),
+            )
         if sensor_hook:
             self.upsert_sensor_hook(
                 concept["id"],
@@ -889,6 +913,15 @@ class MemoryStore:
                 jev_question=sensor_hook.get("jev_question"),
                 jev_threshold=float(sensor_hook.get("jev_threshold", 0.6)),
             )
+        if policy_trigger:
+            self.upsert_policy_trigger(
+                concept["id"],
+                action_type=str(policy_trigger["action_type"]),
+                action_payload=dict(policy_trigger.get("action_payload") or {}),
+                cooldown_hours=float(policy_trigger.get("cooldown_hours", 6.0)),
+                requires_approval=bool(policy_trigger.get("requires_approval", False)),
+            )
+        if tool_guard or sensor_hook or policy_trigger:
             concept = self.get_concept(concept["id"])  # type: ignore[assignment]
         after_snap = self._snapshot_concept_payload(concept) or {}
         snap = self.record_review_snapshot(

@@ -9,7 +9,6 @@ import tarfile
 import time
 from typing import Any
 
-from src.worker.engines import ClusterComputeBackend
 from .hub_client import ComputeHubClient, ComputeHubError
 
 FLYWHEEL_TO_HUB_ENV: dict[str, str] = {
@@ -54,6 +53,8 @@ class ComputeHubProvider:
         self.refresh_on_probe = bool(refresh_on_probe)
         self.client = client or ComputeHubClient(url, token=token, token_file=token_file)
         # Used strictly for pure-Python scientific input staging & output metric extraction (zero SSH).
+        from src.worker.engines import ClusterComputeBackend
+
         self._helper = ClusterComputeBackend(self.project_root, self.store)
         self._last_nodes: list[dict[str, Any]] = []
         self._last_envs_doc: dict[str, Any] = {}

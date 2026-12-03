@@ -160,6 +160,17 @@ DEFAULT_LOCAL_SETTINGS: dict[str, Any] = {
         "model": "typesafe/jev-preview",
         "env_file": "",
     },
+    "director": {
+        "enabled": False,
+        "cooldown_minutes": 45,
+        "max_runs_per_day": 8,
+        "min_new_evals": 16,
+        "min_idle_gpus": 2,
+        "turn_timeout_sec": 480,
+        "max_tokens_per_eval": 50000,
+        "pi_bin": "pi",
+        "model": "",
+    },
 }
 
 
@@ -181,6 +192,7 @@ def load_local_settings(project_root: Path | None) -> dict[str, Any]:
         "wiki_vault_dir": DEFAULT_LOCAL_SETTINGS["wiki_vault_dir"],
         "worker": dict(DEFAULT_LOCAL_SETTINGS["worker"]),
         "memory_jev": dict(DEFAULT_LOCAL_SETTINGS["memory_jev"]),
+        "director": dict(DEFAULT_LOCAL_SETTINGS["director"]),
         "source": "defaults",
     }
     if project_root is None:
@@ -243,6 +255,25 @@ def load_local_settings(project_root: Path | None) -> dict[str, Any]:
                 for k in ("base_url", "model", "env_file"):
                     if mj.get(k) not in (None, ""):
                         out["memory_jev"][k] = str(mj[k]).strip()
+            dr = raw.get("director")
+            if isinstance(dr, dict):
+                if "enabled" in dr:
+                    out["director"]["enabled"] = bool(dr["enabled"])
+                if dr.get("cooldown_minutes") is not None:
+                    out["director"]["cooldown_minutes"] = max(10, min(720, int(dr["cooldown_minutes"])))
+                if dr.get("max_runs_per_day") is not None:
+                    out["director"]["max_runs_per_day"] = max(1, min(48, int(dr["max_runs_per_day"])))
+                if dr.get("min_new_evals") is not None:
+                    out["director"]["min_new_evals"] = max(1, min(500, int(dr["min_new_evals"])))
+                if dr.get("min_idle_gpus") is not None:
+                    out["director"]["min_idle_gpus"] = max(1, min(32, int(dr["min_idle_gpus"])))
+                if dr.get("turn_timeout_sec") is not None:
+                    out["director"]["turn_timeout_sec"] = max(60, min(1800, int(dr["turn_timeout_sec"])))
+                if dr.get("max_tokens_per_eval") is not None:
+                    out["director"]["max_tokens_per_eval"] = max(1000, min(500000, int(dr["max_tokens_per_eval"])))
+                for k in ("pi_bin", "model"):
+                    if dr.get(k) is not None:
+                        out["director"][k] = str(dr[k]).strip()
             out["source"] = str(settings_path)
 
     return out
@@ -259,6 +290,12 @@ def public_local_settings(project_root: Path | None) -> dict[str, Any]:
         "jev_base_url": str(s["memory_jev"]["base_url"]).rstrip("/"),
         "jev_model": str(s["memory_jev"]["model"]),
         "wiki_vault_dir": str(s.get("wiki_vault_dir") or ""),
+        "director_enabled": bool(s["director"]["enabled"]),
+        "director_cooldown_minutes": int(s["director"]["cooldown_minutes"]),
+        "director_max_runs_per_day": int(s["director"]["max_runs_per_day"]),
+        "director_min_new_evals": int(s["director"]["min_new_evals"]),
+        "director_turn_timeout_sec": int(s["director"]["turn_timeout_sec"]),
+        "director_model": str(s["director"]["model"]),
         "has_env_file": bool(s["memory_jev"].get("env_file")),
         "settings_path": "configs/local/settings.yaml",
     }
@@ -339,6 +376,64 @@ def save_local_settings(project_root: Path, patch: dict[str, Any]) -> dict[str, 
     if not merged_jev.get("env_file") and current["memory_jev"].get("env_file"):
         merged_jev["env_file"] = current["memory_jev"]["env_file"]
 
+    merged_director = dict(existing_doc.get("director") or {})
+    merged_director["enabled"] = (
+        bool(patch["director_enabled"])
+        if "director_enabled" in patch
+        else bool(current["director"]["enabled"])
+    )
+    if "director_cooldown_minutes" in patch:
+        try:
+            cd = int(patch["director_cooldown_minutes"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("director_cooldown_minutes must be an integer") from exc
+        if not (10 <= cd <= 720):
+            raise ValueError("director_cooldown_minutes must be between 10 and 720")
+        merged_director["cooldown_minutes"] = cd
+    else:
+        merged_director.setdefault("cooldown_minutes", int(current["director"]["cooldown_minutes"]))
+
+    if "director_max_runs_per_day" in patch:
+        try:
+            mr = int(patch["director_max_runs_per_day"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("director_max_runs_per_day must be an integer") from exc
+        if not (1 <= mr <= 48):
+            raise ValueError("director_max_runs_per_day must be between 1 and 48")
+        merged_director["max_runs_per_day"] = mr
+    else:
+        merged_director.setdefault("max_runs_per_day", int(current["director"]["max_runs_per_day"]))
+
+    if "director_min_new_evals" in patch:
+        try:
+            me = int(patch["director_min_new_evals"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("director_min_new_evals must be an integer") from exc
+        if not (1 <= me <= 500):
+            raise ValueError("director_min_new_evals must be between 1 and 500")
+        merged_director["min_new_evals"] = me
+    else:
+        merged_director.setdefault("min_new_evals", int(current["director"]["min_new_evals"]))
+
+    if "director_turn_timeout_sec" in patch:
+        try:
+            tt = int(patch["director_turn_timeout_sec"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("director_turn_timeout_sec must be an integer") from exc
+        if not (60 <= tt <= 1800):
+            raise ValueError("director_turn_timeout_sec must be between 60 and 1800")
+        merged_director["turn_timeout_sec"] = tt
+    else:
+        merged_director.setdefault("turn_timeout_sec", int(current["director"]["turn_timeout_sec"]))
+
+    if "director_model" in patch:
+        dm = str(patch["director_model"] or "").strip()
+        if len(dm) > 120:
+            raise ValueError("director_model must be <= 120 chars")
+        merged_director["model"] = dm
+    else:
+        merged_director.setdefault("model", str(current["director"]["model"]))
+
     out_doc = dict(existing_doc)
     out_doc["compute_hub_url"] = compute_hub_url
     out_doc.setdefault("project_id", current["project_id"])
@@ -349,6 +444,7 @@ def save_local_settings(project_root: Path, patch: dict[str, Any]) -> dict[str, 
         out_doc["wiki_vault_dir"] = vdir
     out_doc["worker"] = merged_worker
     out_doc["memory_jev"] = merged_jev
+    out_doc["director"] = merged_director
 
     header = (
         "# Git-ignored local runtime settings for Protein Studio vNext.\n"

@@ -177,19 +177,32 @@ def test_work_conserving_gen_eval_slot_scheduler(tmp_path: Path):
 def test_policy_review_commit_and_online_horon_reflex(tmp_path: Path):
     store, mem = _seed_store(tmp_path)
 
-    # Gentle shift -> auto-applied with post_commit snapshot, reversible via rollback
+    # Authentic Horon Post-Commit: bounded policy shifts apply immediately and remain 1-click reversible
     gentle = apply_or_stage_policy_shift(store, {"gen_eval_slot_ratio": 0.48}, memory_store=mem, rationale="gentle nudge")
     assert gentle["applied"] is True
     assert load_strategy_policy(store)["gen_eval_slot_ratio"] == 0.48
     resolve_review_rollback(store, mem, gentle["review"]["id"])
     assert load_strategy_policy(store)["gen_eval_slot_ratio"] == 0.40
 
-    # Major shift -> staged as pre_approval until human approves
+    major_direct = apply_or_stage_policy_shift(
+        store,
+        {"gen_eval_slot_ratio": 0.72, "engine_weights": {"BINDCRAFT2_DESIGN": 1.6}},
+        memory_store=mem,
+        rationale="direct optimistic pivot to BindCraft2",
+    )
+    assert major_direct["applied"] is True and major_direct["review"]["review_mode"] == "post_commit"
+    assert load_strategy_policy(store)["gen_eval_slot_ratio"] == 0.72
+    assert load_strategy_policy(store)["engine_weights"]["BINDCRAFT2_DESIGN"] == 1.6
+    resolve_review_rollback(store, mem, major_direct["review"]["id"])
+    assert load_strategy_policy(store)["gen_eval_slot_ratio"] == 0.40
+
+    # Explicit opt-in require_approval=True still stages pre_approval until approved
     major = apply_or_stage_policy_shift(
         store,
         {"gen_eval_slot_ratio": 0.72, "engine_weights": {"BINDCRAFT2_DESIGN": 1.6}},
         memory_store=mem,
-        rationale="major pivot to BindCraft2",
+        rationale="explicitly gated pivot to BindCraft2",
+        require_approval=True,
     )
     assert major["applied"] is False and major["review"]["status"] == "pending"
     assert load_strategy_policy(store)["gen_eval_slot_ratio"] == 0.40

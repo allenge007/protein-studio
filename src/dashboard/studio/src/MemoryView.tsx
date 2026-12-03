@@ -623,7 +623,7 @@ export function MemoryView({
                       <span>Horon Review &amp; Commit 人类监督队列 ({pendingReviews.length} 待审)</span>
                     </h3>
                     <span>
-                      低风险记忆/温和策略变更自动生效并留基线快照（可一键 Rollback）；高杠杆 Guard / Trigger / L3b 补丁需人工 Approve 才激活
+                      遵循原生 Horon 乐观先行（Post-Commit + Rollback）：神经记忆、Wiki 与策略改动直接生效并留基线快照，可随时 Commit 归档或一键回滚；仅 L3b 源码合入需先审阅
                     </span>
                   </div>
                   {pendingReviews.length > 1 && (

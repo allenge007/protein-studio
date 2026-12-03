@@ -228,6 +228,48 @@ describe("Protein Studio vNext (restored authentic style)", () => {
           });
         }
         if (url.includes("/api/evolution/archive")) return okJson({ archive: [] });
+        if (url.includes("/api/director/status")) {
+          return okJson({
+            gate: {
+              should_wake: true,
+              block_reason: null,
+              triggers: ["OPEN_AGENDA"],
+              trigger_reason: "OPEN_AGENDA",
+              enabled: true,
+              metrics: {
+                total_predictions: 206,
+                new_evals_since_watermark: 20,
+                min_new_evals: 16,
+                open_agendas: 1,
+                idle_targets: ["TNFA", "EGFR"],
+                free_eligible_gpus: 4,
+                min_idle_gpus: 2,
+                new_converged_arms: 1,
+                runs_24h: 1,
+                max_runs_per_day: 8,
+                tokens_24h: 2400,
+                rolling_tokens_per_eval: 120,
+                max_tokens_per_eval: 50000,
+                cooldown_minutes: 45,
+                cooldown_remaining_min: 0,
+              },
+            },
+            runs: [
+              {
+                run_id: "dir-test-1",
+                status: "SUCCEEDED",
+                trigger_reason: "OPEN_AGENDA",
+                conclusion: "为 TNFA 开启新探索臂并更新靶点复盘",
+                actions: { new_arms: ["TNFA-bc2-v1"], touched_wiki: ["01_targets/TNFA.md"], concepts_delta: 1 },
+                tokens_input: 1900,
+                tokens_output: 500,
+                tokens_total: 2400,
+                duration_sec: 42,
+                started_at: "2026-12-03T12:00:00Z",
+              },
+            ],
+          });
+        }
         if (url.includes("/api/wiki/tree")) {
           return okJson({
             vault_dir: "/tmp/vault",
@@ -403,6 +445,7 @@ describe("Protein Studio vNext (restored authentic style)", () => {
     fireEvent.click(screen.getByText("RSI 与算力集群"));
     await waitFor(() => {
       expect(screen.getByText("自进化 RSI 与算力集群")).toBeTruthy();
+      expect(screen.getByText("为 TNFA 开启新探索臂并更新靶点复盘")).toBeTruthy();
       expect(screen.getByText("RFD4 Partial Diffusion")).toBeTruthy();
       expect(screen.getByText("node-94")).toBeTruthy();
     });

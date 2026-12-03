@@ -4,8 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from src.worker.engines import ClusterComputeBackend
-
 
 class SSHClusterProvider:
     """Thin ComputeProvider wrapper around the existing SSH ClusterComputeBackend."""
@@ -22,6 +20,8 @@ class SSHClusterProvider:
         executors_cfg_path: Path | None = None,
         state_dir: Path | None = None,
     ):
+        from src.worker.engines import ClusterComputeBackend
+
         self.provider_id = provider_id
         self.min_vram_gb = float(min_vram_gb)
         self.provider_priority = int(provider_priority)

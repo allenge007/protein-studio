@@ -108,15 +108,67 @@ def test_tiered_review_commit_and_rollback(tmp_path: Path):
     mem.rollback_review(c2["review"]["id"])
     assert mem.get_concept("recipe_v1")["content"] == "V1 text"
 
-    # 2) High-leverage guard concept stages as pre_approval and MUST NOT block until approved
+    # Test 0-diff suppression: direct no-op and A -> B -> A coalesced revert auto-cancel pending review
+    noop = mem.record_review_snapshot(
+        entity_type="policy",
+        entity_key="strategy_policy",
+        action_kind="update",
+        review_mode="post_commit",
+        title="Noop policy",
+        before={"gen_eval_slot_ratio": 0.7},
+        after={"gen_eval_slot_ratio": 0.7},
+    )
+    assert noop is None
+    step_ab = mem.record_review_snapshot(
+        entity_type="policy",
+        entity_key="strategy_policy",
+        action_kind="update",
+        review_mode="post_commit",
+        title="A->B",
+        before={"gen_eval_slot_ratio": 0.7},
+        after={"gen_eval_slot_ratio": 0.6},
+    )
+    assert step_ab is not None and step_ab["status"] == "pending"
+    step_ba = mem.record_review_snapshot(
+        entity_type="policy",
+        entity_key="strategy_policy",
+        action_kind="update",
+        review_mode="post_commit",
+        title="B->A",
+        before={"gen_eval_slot_ratio": 0.6},
+        after={"gen_eval_slot_ratio": 0.7},
+    )
+    assert step_ba is None
+    assert mem.list_reviews(status="pending") == []
+
+    # 2) Authentic Horon Post-Commit: guard concepts apply immediately without blocking, and 1-click rollback removes the guard
+    g_live = mem.stage_or_apply_concept(
+        "guard_post_commit_demo",
+        kind="guardrail",
+        role="guard",
+        when_to_read="testing authentic post_commit guard",
+        content="Block demo tool immediately",
+        tool_guard={"tool": "submit_batch", "args_pattern": "POST_TARGET", "action": "block"},
+        rationale="Add immediate reversible guard",
+    )
+    assert g_live["applied"] is True
+    assert g_live["review"]["review_mode"] == "post_commit"
+    assert g_live["concept"]["pending_approval"] == 0
+    assert evaluate_tool_guard(mem, "submit_batch", {"target_id": "POST_TARGET"})["decision"] == "block"
+    mem.rollback_review(g_live["review"]["id"])
+    assert mem.get_concept("guard_post_commit_demo") is None
+    assert evaluate_tool_guard(mem, "submit_batch", {"target_id": "POST_TARGET"})["decision"] == "allow"
+
+    # 3) Explicit opt-in require_approval=True still supports pre_approval staging
     g = mem.stage_or_apply_concept(
         "guard_pending_demo",
         kind="guardrail",
         role="guard",
-        when_to_read="testing pre_approval guard",
+        when_to_read="testing explicit pre_approval guard",
         content="Block demo tool",
         tool_guard={"tool": "submit_batch", "args_pattern": "DEMO_TARGET", "action": "block"},
-        rationale="Add strict guard",
+        require_approval=True,
+        rationale="Add explicitly gated guard",
     )
     assert g["applied"] is False
     assert g["review"]["review_mode"] == "pre_approval"

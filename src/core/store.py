@@ -141,6 +141,25 @@ CREATE TABLE IF NOT EXISTS system_flags (
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS director_runs (
+    run_id          TEXT PRIMARY KEY,
+    status          TEXT NOT NULL,
+    trigger_reason  TEXT NOT NULL,
+    trigger_json    TEXT NOT NULL DEFAULT '{}',
+    brief_summary   TEXT NOT NULL DEFAULT '',
+    conclusion      TEXT NOT NULL DEFAULT '',
+    actions_json    TEXT NOT NULL DEFAULT '{}',
+    tokens_input    INTEGER NOT NULL DEFAULT 0,
+    tokens_output   INTEGER NOT NULL DEFAULT 0,
+    tokens_total    INTEGER NOT NULL DEFAULT 0,
+    duration_sec    REAL NOT NULL DEFAULT 0.0,
+    exit_code       INTEGER,
+    log_relpath     TEXT,
+    started_at      TEXT NOT NULL,
+    finished_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_director_started ON director_runs(started_at DESC);
 """
 
 
@@ -893,4 +912,132 @@ class FlywheelStore:
             "predictions": p_cnt,
             "unscored_seeds": sum(len(v) for v in unscored_by_target.values()),
             "baseline_jobs_queued": jobs_queued,
+        }
+
+    # --- Event-Driven Research Director audit trail --------------------------
+
+    def start_director_run(
+        self,
+        run_id: str,
+        *,
+        trigger_reason: str,
+        trigger_info: dict[str, Any] | None = None,
+        brief_summary: str = "",
+        log_relpath: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.transaction() as db:
+            db.execute(
+                """
+                INSERT INTO director_runs(
+                    run_id, status, trigger_reason, trigger_json, brief_summary, log_relpath, started_at
+                )
+                VALUES (?, 'RUNNING', ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    str(trigger_reason),
+                    json.dumps(trigger_info or {}, ensure_ascii=False),
+                    str(brief_summary or ""),
+                    log_relpath,
+                    now,
+                ),
+            )
+        return self.get_director_run(run_id)  # type: ignore[return-value]
+
+    def finish_director_run(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        conclusion: str = "",
+        actions: dict[str, Any] | None = None,
+        tokens_input: int = 0,
+        tokens_output: int = 0,
+        tokens_total: int = 0,
+        duration_sec: float = 0.0,
+        exit_code: int | None = None,
+    ) -> dict[str, Any] | None:
+        now = utc_now()
+        eff_total = int(tokens_total) if int(tokens_total) > 0 else int(tokens_input) + int(tokens_output)
+        with self.transaction() as db:
+            db.execute(
+                """
+                UPDATE director_runs
+                SET status=?, conclusion=?, actions_json=?,
+                    tokens_input=?, tokens_output=?, tokens_total=?,
+                    duration_sec=?, exit_code=?, finished_at=?
+                WHERE run_id=?
+                """,
+                (
+                    str(status),
+                    str(conclusion or ""),
+                    json.dumps(actions or {}, ensure_ascii=False),
+                    int(tokens_input),
+                    int(tokens_output),
+                    eff_total,
+                    round(float(duration_sec), 2),
+                    exit_code,
+                    now,
+                    run_id,
+                ),
+            )
+        return self.get_director_run(run_id)
+
+    def _hydrate_director_run(self, row: dict[str, Any] | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        d = dict(row)
+        d["trigger"] = json.loads(d.get("trigger_json") or "{}")
+        d["actions"] = json.loads(d.get("actions_json") or "{}")
+        return d
+
+    def get_director_run(self, run_id: str) -> dict[str, Any] | None:
+        rows = self.query_all("SELECT * FROM director_runs WHERE run_id=?", (run_id,))
+        return self._hydrate_director_run(rows[0]) if rows else None
+
+    def list_director_runs(self, *, limit: int = 25) -> list[dict[str, Any]]:
+        rows = self.query_all(
+            "SELECT * FROM director_runs ORDER BY started_at DESC LIMIT ?",
+            (max(1, int(limit)),),
+        )
+        return [self._hydrate_director_run(r) for r in rows if r is not None]  # type: ignore[misc]
+
+    def director_tokens_since(self, since_iso: str) -> int:
+        rows = self.query_all(
+            "SELECT COALESCE(SUM(tokens_total), 0) AS tok FROM director_runs WHERE started_at >= ?",
+            (since_iso,),
+        )
+        return int(rows[0]["tok"] or 0) if rows else 0
+
+    def director_stats_24h(self) -> dict[str, Any]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        rows = self.query_all(
+            """
+            SELECT COUNT(*) AS n, COALESCE(SUM(tokens_total), 0) AS tok
+            FROM director_runs
+            WHERE started_at >= ? AND status IN ('RUNNING', 'SUCCEEDED', 'FAILED', 'TIMEOUT')
+            """,
+            (cutoff,),
+        )
+        runs_24h = int(rows[0]["n"] or 0) if rows else 0
+        tokens_24h = int(rows[0]["tok"] or 0) if rows else 0
+        last_rows = self.query_all(
+            """
+            SELECT * FROM director_runs
+            WHERE status IN ('SUCCEEDED', 'FAILED', 'TIMEOUT')
+            ORDER BY COALESCE(finished_at, started_at) DESC LIMIT 1
+            """
+        )
+        running_rows = self.query_all(
+            "SELECT * FROM director_runs WHERE status='RUNNING' ORDER BY started_at DESC LIMIT 1"
+        )
+        eval_rows = self.query_all("SELECT COUNT(*) AS n FROM predictions WHERE created_at >= ?", (cutoff,))
+        evals_24h = int(eval_rows[0]["n"] or 0) if eval_rows else 0
+        return {
+            "runs_24h": runs_24h,
+            "tokens_24h": tokens_24h,
+            "evals_24h": evals_24h,
+            "last_run": self._hydrate_director_run(last_rows[0]) if last_rows else None,
+            "running_run": self._hydrate_director_run(running_rows[0]) if running_rows else None,
         }

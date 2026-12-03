@@ -104,6 +104,15 @@ def main(argv: list[str] | None = None) -> None:
     wk.add_argument("--rsi-every", type=int, default=8)
     wk.add_argument("--daemon", action="store_true")
 
+    dr = sub.add_parser("director", help="Event-driven, budget-bounded Pi Research Director autopilot")
+    dr.add_argument("--status", action="store_true", help="Show 0-Token watermark gate status and recent director runs")
+    dr.add_argument("--dry-run", action="store_true", help="Evaluate gate and preview delta brief without invoking Pi")
+    dr.add_argument("--once", action="store_true", help="Run at most one bounded Pi turn if gate opens")
+    dr.add_argument("--force", action="store_true", help="Bypass cooldown/delta gate for a single manual director turn")
+    dr.add_argument("--daemon", action="store_true", help="Run background 0-Token watermark watcher loop")
+    dr.add_argument("--interval-sec", type=float, default=120.0, help="Seconds between 0-Token watermark checks in daemon mode")
+    dr.add_argument("--max-cycles", type=int, default=0)
+
     rs = sub.add_parser("rsi", help="Run online RSI step or check offline RSI triggers")
     rs.add_argument("action", choices=["online", "triggers"])
 
@@ -300,6 +309,34 @@ def main(argv: list[str] | None = None) -> None:
         srv = create_dashboard_server(project, host=args.host, port=args.port)
         print(f"Serving Protein Design Dashboard on http://{args.host}:{args.port} (lite: /lite)", flush=True)
         srv.serve_forever()
+    elif args.cmd == "director":
+        from src.director import evaluate_wake_gate, run_director_daemon, run_director_once
+
+        if args.daemon:
+            run_director_daemon(
+                project,
+                check_interval_sec=float(args.interval_sec),
+                max_cycles=int(args.max_cycles),
+            )
+            return
+        if args.status:
+            gate = evaluate_wake_gate(project, store, mem)
+            print(
+                json.dumps(
+                    {"gate": gate, "runs": store.list_director_runs(limit=12)},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+            return
+        res = run_director_once(
+            project,
+            store,
+            mem,
+            force=bool(args.force),
+            dry_run=bool(args.dry_run or not (args.once or args.force)),
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "worker":
         logger = configure_ring_logger(root / "logs", "worker")
         local_cfg = load_local_settings(project)

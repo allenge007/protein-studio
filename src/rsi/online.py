@@ -60,14 +60,15 @@ def collect_telemetry_snapshot(
     clusters = [f"{r['target_id']}:{r['cluster_id'] or r['candidate_id']}" for r in good_cands]
     div_entropy = round(_shannon_entropy(clusters), 4)
     disk_gb = round(dir_bytes(Path(root_dir)) / (1024 ** 3), 4)
-    tokens_per_eval = round(tokens_total / max(1, valid_evals), 2)
+    eff_tokens = int(tokens_total) if int(tokens_total) > 0 else store.director_tokens_since(start)
+    tokens_per_eval = round(eff_tokens / max(1, valid_evals), 2)
 
     snap = {
         "window_start": start,
         "window_end": end,
         "gpu_useful_ratio": round(gpu_useful_ratio, 4),
         "queue_starve_sec": round(starve_sec, 2),
-        "tokens_total": int(tokens_total),
+        "tokens_total": eff_tokens,
         "valid_eval_count": valid_evals,
         "tokens_per_eval": tokens_per_eval,
         "disk_used_gb": disk_gb,

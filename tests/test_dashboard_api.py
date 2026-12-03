@@ -132,6 +132,9 @@ def test_dashboard_http_routes_and_vendor_assets(tmp_path: Path):
         arch = json.loads(urllib.request.urlopen(f"{base}/api/evolution/archive", timeout=5).read().decode())
         assert "archive" in arch
 
+        dir_st = json.loads(urllib.request.urlopen(f"{base}/api/director/status", timeout=5).read().decode())
+        assert "gate" in dir_st and "runs" in dir_st
+
         # Obsidian Vault + SAG2-Wiki routes
         wrote = _post_json(
             f"{base}/api/wiki/write",
