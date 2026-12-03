@@ -15,11 +15,33 @@ from src.memory import (
     process_sensor_event,
     recall_sag2,
 )
-from src.rsi import evaluate_pareto_ab, run_online_rsi_cycle, run_sandboxed_rsi_experiment
+from src.rsi import (
+    apply_or_stage_policy_shift,
+    evaluate_pareto_ab,
+    list_archive,
+    load_strategy_policy,
+    resolve_review_approve,
+    resolve_review_rollback,
+    run_online_rsi_cycle,
+    run_sandboxed_rsi_experiment,
+)
 from src.science.scoring.diagnostics import dequantize_pae_u8, independent_recompute_ipsae_min
+from src.wiki import (
+    WikiIndex,
+    ensure_vault_initialized,
+    list_vault_notes,
+    read_vault_note,
+    resolve_wiki_index_db,
+    search_sag_wiki,
+    write_or_append_note,
+)
+from src.worker.engine_registry import (
+    VALID_ENGINE_MODES,
+    compute_engine_scorecards,
+    normalize_engine_mode,
+)
 from src.worker.engines import _load_pae_plddt_and_tokens, run_t0_checks
 
-VALID_ENGINE_MODES = {"PARTIAL_DIFFUSION", "LOCAL_CDR_EVOLVE", "CDR_EVOLUTION", "BREADTH_DE_NOVO"}
 MAX_ACTIVE_ARMS = 14
 
 
@@ -49,7 +71,17 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "arm_id": {"type": "string"},
                 "target_id": {"type": "string"},
-                "engine_mode": {"type": "string", "enum": ["PARTIAL_DIFFUSION", "LOCAL_CDR_EVOLVE", "BREADTH_DE_NOVO"]},
+                "engine_mode": {
+                    "type": "string",
+                    "enum": [
+                        "PARTIAL_DIFFUSION",
+                        "LOCAL_CDR_EVOLVE",
+                        "BREADTH_DE_NOVO",
+                        "BINDCRAFT2_DESIGN",
+                        "PPIFLOW_GEN",
+                        "POINT_POLISH",
+                    ],
+                },
                 "epitope_id": {"type": "string", "default": "E1"},
                 "status": {"type": "string", "enum": ["ACTIVE", "PARKED", "CONVERGED", "PAUSED"], "default": "ACTIVE"},
                 "priority_ucb": {"type": "number", "default": 1.2},
@@ -66,7 +98,17 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "target_id": {"type": "string"},
                 "arm_id": {"type": "string"},
-                "kind": {"type": "string", "enum": ["ESMFOLD2_SCORE", "STABILITY_5SEED", "RFD4_PARTIAL_GEN"]},
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "ESMFOLD2_SCORE",
+                        "STABILITY_5SEED",
+                        "RFD4_PARTIAL_GEN",
+                        "RFD4_DENOVO_GEN",
+                        "BINDCRAFT2_GEN",
+                        "PPIFLOW_GEN",
+                    ],
+                },
                 "candidates": {"type": "array", "items": {"type": ["string", "object"]}, "default": []},
                 "seeds": {"type": "array", "items": {"type": "integer"}, "default": [42]},
                 "requested_vram_gb": {"type": "number"},
@@ -117,19 +159,22 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "memory_upsert",
-        "description": "Incrementally create or update a Horon concept node (principle/recipe/guardrail/failure_sig) with optional tool_guard, sensor_hook, and ACE quantitative evidence.",
+        "description": "Incrementally create or update a Horon concept/circuit node (plain/sensor/logic/guard/trigger) with tiered Review Commit snapshots, optional kb_path pointer to Obsidian Vault, tool_guard, sensor_hook, and policy_trigger.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string"},
                 "kind": {"type": "string", "enum": ["principle", "recipe", "guardrail", "failure_sig", "target_card"], "default": "principle"},
-                "role": {"type": "string", "enum": ["plain", "sensor", "logic", "guard"], "default": "plain"},
+                "role": {"type": "string", "enum": ["plain", "sensor", "logic", "guard", "trigger"], "default": "plain"},
                 "when_to_read": {"type": "string"},
                 "content": {"type": "string"},
+                "kb_path": {"type": "string", "description": "Optional relative path to a long-form note in the Obsidian Vault"},
                 "target_id": {"type": "string"},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "evidence": {"type": "object"},
                 "append_content": {"type": "boolean", "default": False},
+                "require_approval": {"type": "boolean"},
+                "rationale": {"type": "string"},
                 "tool_guard": {
                     "type": "object",
                     "properties": {
@@ -141,10 +186,31 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "sensor_hook": {
                     "type": "object",
                     "properties": {
-                        "event_type": {"type": "string", "enum": ["user_message", "tool_call", "tool_result", "eval_settled"]},
+                        "event_type": {
+                            "type": "string",
+                            "enum": ["user_message", "tool_call", "tool_result", "eval_settled", "rsi_tick", "failure_burst", "arm_stagnant"],
+                        },
                         "tool": {"type": "string"},
                         "match_pattern": {"type": "string"},
                         "jev_question": {"type": "string"},
+                    },
+                },
+                "policy_trigger": {
+                    "type": "object",
+                    "properties": {
+                        "action_type": {
+                            "type": "string",
+                            "enum": [
+                                "ADJUST_GEN_EVAL_RATIO",
+                                "PROPOSE_ENGINE_SWITCH",
+                                "WAKE_RESEARCH_SURVEY",
+                                "TRIGGER_L3B_SANDBOX",
+                                "PROMOTE_EXPLORE_SHARE",
+                            ],
+                        },
+                        "action_payload": {"type": "object"},
+                        "cooldown_hours": {"type": "number", "default": 6.0},
+                        "requires_approval": {"type": "boolean", "default": True},
                     },
                 },
             },
@@ -153,7 +219,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "rsi_online_step",
-        "description": "Run one 0-token L3a online RSI cycle (empirical VRAM self-calibration, MAP-Elites UCB1 priorities, convergence retirement, Horon ACE evidence update).",
+        "description": "Run one 0-token L3a online RSI cycle (empirical VRAM self-calibration, multi-engine UCB1, Horon neuro-symbolic reflex triggers, convergence retirement).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -163,11 +229,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "rsi_sandbox_eval",
-        "description": "Run L3b offline RSI verification inside an isolated git worktree behind Immutable Referee Guard + Gate A (pytest) + Gate B (Pareto multi-metric A/B).",
+        "description": "Run L3b offline RSI verification in an isolated git worktree behind Immutable Referee Guard + Gate A (pytest) + Gate B (Pareto A/B); archives proposal and stages Review Commit snapshot + Obsidian proposal note.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "trigger_metric": {"type": "string"},
+                "hypothesis": {"type": "string"},
+                "category": {"type": "string", "enum": ["code_patch", "engine_trial", "policy_shift", "skill_update"], "default": "code_patch"},
+                "target_id": {"type": "string"},
+                "parent_proposal_id": {"type": "string"},
                 "pytest_targets": {"type": "array", "items": {"type": "string"}},
                 "patch_files": {
                     "type": "object",
@@ -178,6 +248,76 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "apply_merge": {"type": "boolean", "default": False},
             },
             "required": ["trigger_metric", "pytest_targets", "before_metrics", "after_metrics"],
+        },
+    },
+    {
+        "name": "wiki_query",
+        "description": "Query the Obsidian-compatible research knowledge vault without embeddings via SAG2-Wiki multi-hop retrieval (BM25 implicit hypergraph + [[wikilinks]] + JEV), or browse tree/read/links.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["search", "tree", "read", "links"], "default": "search"},
+                "query": {"type": "string"},
+                "path": {"type": "string"},
+                "folder": {"type": "string"},
+                "target_id": {"type": "string"},
+                "note_type": {"type": "string"},
+                "tag": {"type": "string"},
+                "max_hops": {"type": "integer", "default": 2},
+                "limit": {"type": "integer", "default": 8},
+                "start_line": {"type": "integer"},
+                "end_line": {"type": "integer"},
+                "offline": {"type": "boolean", "default": False},
+            },
+        },
+    },
+    {
+        "name": "wiki_write",
+        "description": "Write or incrementally section-append an Obsidian-compliant Markdown research report (literature survey, experiment analysis, model profile, RSI proposal), syncing SAG2-Wiki index and log.md.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "title": {"type": "string"},
+                "content": {"type": "string"},
+                "section": {"type": "string", "description": "Optional ## section heading to append under without overwriting other sections"},
+                "append": {"type": "boolean", "default": False},
+                "frontmatter": {"type": "object"},
+                "log_entry": {"type": "string"},
+            },
+            "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "evolution_review",
+        "description": "Inspect or act on Horon Review Commit queue, open RSI Research Agendas, dynamic strategy_policy, multi-engine scorecards, and DGM evolution_archive.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "list_reviews",
+                        "list_agendas",
+                        "engine_scorecards",
+                        "list_archive",
+                        "propose_policy_shift",
+                        "update_agenda",
+                        "approve",
+                        "rollback",
+                    ],
+                },
+                "status": {"type": "string", "default": "pending"},
+                "snapshot_id": {"type": "integer"},
+                "approve_all": {"type": "boolean", "default": False},
+                "agenda_id": {"type": "string"},
+                "agenda_status": {"type": "string", "enum": ["OPEN", "IN_PROGRESS", "DONE", "DISMISSED"]},
+                "wiki_ref": {"type": "string"},
+                "policy_patch": {"type": "object"},
+                "rationale": {"type": "string"},
+                "require_approval": {"type": "boolean"},
+            },
+            "required": ["action"],
         },
     },
 ]
@@ -247,7 +387,7 @@ class ProteinToolRegistry:
 
         if status == "ACTIVE" and active_cnt >= MAX_ACTIVE_ARMS:
             return {"ok": False, "error": f"Active arm cap reached ({MAX_ACTIVE_ARMS})"}
-        mode = str(args.get("engine_mode") or "PARTIAL_DIFFUSION").upper()
+        mode = normalize_engine_mode(str(args.get("engine_mode") or "PARTIAL_DIFFUSION"))
         if mode not in VALID_ENGINE_MODES:
             return {"ok": False, "error": f"Unsupported engine_mode: {mode}"}
         self.store.create_arm(
@@ -274,6 +414,9 @@ class ProteinToolRegistry:
             "ESMFOLD2_SCORE": "env_esmfold2_full",
             "STABILITY_5SEED": "env_esmfold2_full",
             "RFD4_PARTIAL_GEN": "env_rfd4",
+            "RFD4_DENOVO_GEN": "env_rfd4",
+            "BINDCRAFT2_GEN": "env_bindcraft2",
+            "PPIFLOW_GEN": "env_ppiflow",
         }
         payload = {
             "kind": kind,
@@ -356,35 +499,24 @@ class ProteinToolRegistry:
         return self.memory.read_concepts(list(args.get("names") or []))
 
     def _tool_memory_upsert(self, args: dict[str, Any]) -> dict[str, Any]:
-        concept = self.memory.upsert_concept(
+        res = self.memory.stage_or_apply_concept(
             str(args["name"]),
             kind=str(args.get("kind") or "principle"),
             role=str(args.get("role") or "plain"),
             when_to_read=str(args.get("when_to_read") or ""),
             content=str(args.get("content") or ""),
+            kb_path=str(args.get("kb_path") or "") if args.get("kb_path") is not None else None,
             target_id=str(args["target_id"]).upper() if args.get("target_id") else None,
             tags=args.get("tags"),
             evidence=args.get("evidence"),
             append_content=bool(args.get("append_content", False)),
+            tool_guard=args.get("tool_guard") if isinstance(args.get("tool_guard"), dict) else None,
+            sensor_hook=args.get("sensor_hook") if isinstance(args.get("sensor_hook"), dict) else None,
+            policy_trigger=args.get("policy_trigger") if isinstance(args.get("policy_trigger"), dict) else None,
+            require_approval=args.get("require_approval"),
+            rationale=str(args.get("rationale") or ""),
         )
-        if isinstance(args.get("tool_guard"), dict):
-            tg = args["tool_guard"]
-            self.memory.upsert_tool_guard(
-                concept["id"],
-                tool=str(tg["tool"]),
-                args_pattern=str(tg["args_pattern"]),
-                action=str(tg.get("action") or "block"),
-            )
-        if isinstance(args.get("sensor_hook"), dict):
-            sh = args["sensor_hook"]
-            self.memory.upsert_sensor_hook(
-                concept["id"],
-                event_type=str(sh["event_type"]),
-                tool=sh.get("tool"),
-                match_pattern=str(sh["match_pattern"]),
-                jev_question=sh.get("jev_question"),
-            )
-        return {"ok": True, "concept": self.memory.get_concept(concept["id"])}
+        return {"ok": True, **res}
 
     def _tool_rsi_online_step(self, args: dict[str, Any]) -> dict[str, Any]:
         return run_online_rsi_cycle(
@@ -410,13 +542,115 @@ class ProteinToolRegistry:
                 written.append(rel)
             return {"files": written}
 
+        vdir = ensure_vault_initialized(self.project_root)
         return run_sandboxed_rsi_experiment(
             self.project_root,
             self.store,
             patch_fn=_apply_patch,
             pytest_targets=[str(t) for t in (args.get("pytest_targets") or [])],
-            ab_eval_fn=lambda _wt: evaluate_pareto_ab(before_m, after_m),
+            ab_eval_fn=lambda _wt: {**evaluate_pareto_ab(before_m, after_m), "before": before_m, "after": after_m},
             trigger_metric=str(args["trigger_metric"]),
+            hypothesis=str(args.get("hypothesis") or ""),
+            category=str(args.get("category") or "code_patch"),
+            parent_proposal_id=args.get("parent_proposal_id"),
+            target_id=str(args["target_id"]).upper() if args.get("target_id") else None,
             apply_merge=bool(args.get("apply_merge", False)),
+            stage_for_review=True,
             memory_store=self.memory,
+            vault_dir=vdir,
         )
+
+    def _tool_wiki_query(self, args: dict[str, Any]) -> dict[str, Any]:
+        vdir = ensure_vault_initialized(self.project_root)
+        idx_db = resolve_wiki_index_db(self.project_root)
+        action = str(args.get("action") or "search").lower()
+        if action == "tree":
+            idx = WikiIndex(idx_db)
+            sync = idx.sync(vdir)
+            notes = list_vault_notes(vdir, folder=args.get("folder"))
+            return {"ok": True, "vault_dir": str(vdir), "sync": sync, "notes": notes}
+        if action == "read":
+            note = read_vault_note(
+                vdir,
+                str(args.get("path") or "index.md"),
+                start_line=args.get("start_line"),
+                end_line=args.get("end_line"),
+            )
+            idx = WikiIndex(idx_db)
+            idx.sync(vdir)
+            return {"ok": True, "note": note, "links": idx.get_links(note["path"])}
+        if action == "links":
+            idx = WikiIndex(idx_db)
+            idx.sync(vdir)
+            return {"ok": True, **idx.get_links(str(args.get("path") or "index.md"))}
+        jcfg = load_jev_config(self.project_root)
+        return search_sag_wiki(
+            vdir,
+            idx_db,
+            str(args.get("query") or ""),
+            target_id=str(args["target_id"]).upper() if args.get("target_id") else None,
+            note_type=args.get("note_type"),
+            tag=args.get("tag"),
+            max_hops=int(args.get("max_hops") or 2),
+            limit=int(args.get("limit") or 8),
+            offline=bool(args.get("offline", False)),
+            jev_cfg=jcfg,
+        )
+
+    def _tool_wiki_write(self, args: dict[str, Any]) -> dict[str, Any]:
+        vdir = ensure_vault_initialized(self.project_root)
+        idx_db = resolve_wiki_index_db(self.project_root)
+        note = write_or_append_note(
+            vdir,
+            str(args["path"]),
+            title=args.get("title"),
+            content=str(args.get("content") or ""),
+            frontmatter=args.get("frontmatter") if isinstance(args.get("frontmatter"), dict) else None,
+            section=args.get("section"),
+            append=bool(args.get("append", False)),
+            log_entry=args.get("log_entry"),
+        )
+        sync = WikiIndex(idx_db).sync(vdir)
+        return {"ok": True, "note": note, "sync": sync}
+
+    def _tool_evolution_review(self, args: dict[str, Any]) -> dict[str, Any]:
+        action = str(args["action"]).lower()
+        if action == "list_reviews":
+            return {"ok": True, "reviews": self.memory.list_reviews(status=str(args.get("status") or "pending"))}
+        if action == "list_agendas":
+            return {"ok": True, "agendas": self.memory.list_agendas(status=str(args.get("agenda_status") or "OPEN"))}
+        if action == "engine_scorecards":
+            return {
+                "ok": True,
+                "policy": load_strategy_policy(self.store),
+                "engines": compute_engine_scorecards(self.store),
+            }
+        if action == "list_archive":
+            return {"ok": True, "archive": list_archive(self.store, status=args.get("status"))}
+        if action == "propose_policy_shift":
+            return apply_or_stage_policy_shift(
+                self.store,
+                dict(args.get("policy_patch") or {}),
+                memory_store=self.memory,
+                rationale=str(args.get("rationale") or ""),
+                require_approval=args.get("require_approval"),
+                wiki_ref=args.get("wiki_ref"),
+            )
+        if action == "update_agenda":
+            updated = self.memory.update_agenda(
+                str(args["agenda_id"]),
+                status=args.get("agenda_status"),
+                wiki_ref=args.get("wiki_ref"),
+            )
+            return {"ok": updated is not None, "agenda": updated}
+        if action == "approve":
+            return resolve_review_approve(
+                self.project_root,
+                self.store,
+                self.memory,
+                snapshot_id=int(args["snapshot_id"]) if args.get("snapshot_id") is not None else None,
+                approve_all=bool(args.get("approve_all", False)),
+            )
+        if action == "rollback":
+            return resolve_review_rollback(self.store, self.memory, int(args["snapshot_id"]))
+        raise ValueError(f"Unsupported evolution_review action: {action}")

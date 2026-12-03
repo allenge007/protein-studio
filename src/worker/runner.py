@@ -12,6 +12,7 @@ from src.science.generators.local_cdr_evolve import advance_evolution_round
 from src.science.scoring.diagnostics import classify_failure_signature, independent_recompute_ipsae_min
 from src.core.gc import enforce_disk_quota, settle_batch_artifacts
 from src.core.store import FlywheelStore, utc_now
+from src.worker.engine_registry import GEN_JOB_KINDS, is_eval_job_kind
 
 
 class ComputeBackend(Protocol):
@@ -132,8 +133,8 @@ class FlywheelRunner:
         kind = str(payload.get("kind") or "")
         result = self.backend.collect_and_score(job, scratch)
 
-        # Multi-stage generator jobs (RFD4 partial diffusion / ProteinMPNN) emit follow-up jobs
-        if isinstance(result, dict) or kind in {"RFD4_PARTIAL_GEN", "PROTEINMPNN_DESIGN"}:
+        # Multi-stage generator jobs (RFD4 / BindCraft2 / PPIFlow / ProteinMPNN) emit follow-up jobs
+        if isinstance(result, dict) or kind in GEN_JOB_KINDS:
             res_dict = result if isinstance(result, dict) else {"summary": {"produced": 0}, "next_jobs": []}
             tar_p = scratch / "outputs.tar.gz"
             purged = tar_p.stat().st_size if tar_p.is_file() else 0
@@ -421,7 +422,13 @@ class FlywheelRunner:
         )
         disk_hold = bool(quota["disk_hold"])
 
-        # 3. Probe GPUs & auto-refill queue if below high-watermark (2 * available slots)
+        # 3. Probe GPUs & read dynamic strategy_policy (gen:eval slot ratio + promotion bounds)
+        from src.rsi.policy import load_strategy_policy
+
+        policy = load_strategy_policy(self.store)
+        eff_promote_min = float(policy.get("promote_min_ipsae", self.config.promote_min_ipsae))
+        gen_eval_ratio = float(policy.get("gen_eval_slot_ratio", 0.40))
+
         gpus = self.backend.probe_gpus()
         avail_count = sum(1 for g in gpus if g.get("status") in {"FREE", "PARTIAL"})
         queued = self.store.query_all(
@@ -456,7 +463,7 @@ class FlywheelRunner:
                     self.store,
                     arm["arm_id"],
                     self.config.promote_top_k_5seed,
-                    min_ipsae=self.config.promote_min_ipsae,
+                    min_ipsae=eff_promote_min,
                 )
                 if promo:
                     jid = f"job-5seed-{arm['target_id']}-{uuid.uuid4().hex[:8]}"
@@ -495,12 +502,27 @@ class FlywheelRunner:
                     busy_arm_ids.add(arm["arm_id"])
                     queued = self.store.query_all("SELECT j.*, a.priority_ucb FROM gpu_jobs j JOIN arms a ON j.arm_id=a.arm_id WHERE j.status='QUEUED' ORDER BY a.priority_ucb DESC")
 
-        # 4. Dispatch QUEUED jobs onto eligible unoccupied GPUs
+        # 4. Dispatch QUEUED jobs onto eligible unoccupied GPUs with work-conserving gen:eval slot balancing
         if not dry_run and not disk_hold:
-            active_now = len(running) - len(settled) - len(failed)
-            for job in queued:
-                if active_now >= self.config.max_concurrent:
-                    break
+            settled_ids = {s.get("job_id") for s in settled}
+            failed_set = set(failed)
+            still_running = [
+                j for j in running if j["job_id"] not in settled_ids and j["job_id"] not in failed_set
+            ]
+            active_now = len(still_running)
+            running_gen = sum(
+                1 for j in still_running if not is_eval_job_kind(json.loads(j.get("payload_json") or "{}").get("kind"))
+            )
+            running_eval = active_now - running_gen
+
+            max_c = max(1, int(self.config.max_concurrent))
+            target_gen_slots = max(1, round(max_c * gen_eval_ratio)) if max_c >= 2 else 1
+            target_eval_slots = max(1, max_c - target_gen_slots) if max_c >= 2 else 1
+
+            dispatched_ids: set[str] = set()
+
+            def _try_dispatch(job: dict[str, Any]) -> bool:
+                nonlocal active_now, running_gen, running_eval
                 jpayload = json.loads(job.get("payload_json") or "{}")
                 gpu = self._select_gpu(
                     gpus,
@@ -509,7 +531,7 @@ class FlywheelRunner:
                     required_env=jpayload.get("environment"),
                 )
                 if gpu is None:
-                    continue
+                    return False
                 try:
                     launch = self.backend.dispatch_job(job, gpu)
                 except Exception as exc:
@@ -517,7 +539,7 @@ class FlywheelRunner:
                         job["job_id"],
                         error_summary=str(exc)[:300],
                     )
-                    continue
+                    return False
                 if launch.get("status") == "RUNNING":
                     host = str(gpu["host"])
                     gidx = int(gpu["gpu_index"])
@@ -534,8 +556,14 @@ class FlywheelRunner:
                     self.store.update_job(job["job_id"], **update_fields)
                     occupied.add((host, gidx))
                     active_now += 1
+                    if is_eval_job_kind(jpayload.get("kind")):
+                        running_eval += 1
+                    else:
+                        running_gen += 1
+                    dispatched_ids.add(job["job_id"])
                     dispatched.append({"job_id": job["job_id"], "host": host, "gpu_index": gidx})
-                elif launch.get("status") == "FAILED":
+                    return True
+                if launch.get("status") == "FAILED":
                     self.store.update_job(
                         job["job_id"],
                         status="FAILED",
@@ -544,12 +572,32 @@ class FlywheelRunner:
                         **({"payload_json": launch["payload_json"]} if launch.get("payload_json") is not None else {}),
                     )
                 elif launch.get("status") == "BLOCKED" and launch.get("payload_json") is not None:
-                    # Keep QUEUED on transient BLOCKED so next tick can pick another GPU
                     self.store.update_job(
                         job["job_id"],
                         error_summary=launch.get("error") or launch.get("status"),
                         payload_json=launch["payload_json"],
                     )
+                return False
+
+            # Pass 1: Respect dynamic gen:eval slot quota so neither generation nor referee evaluation starves
+            for job in queued:
+                if active_now >= max_c:
+                    break
+                jkind = json.loads(job.get("payload_json") or "{}").get("kind")
+                is_eval = is_eval_job_kind(jkind)
+                if is_eval and running_eval >= target_eval_slots:
+                    continue
+                if not is_eval and running_gen >= target_gen_slots:
+                    continue
+                _try_dispatch(job)
+
+            # Pass 2: Work-conserving overflow — fill any remaining slots so zero GPUs sit idle
+            for job in queued:
+                if active_now >= max_c:
+                    break
+                if job["job_id"] in dispatched_ids:
+                    continue
+                _try_dispatch(job)
 
         return {
             "settled": len(settled),

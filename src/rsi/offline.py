@@ -12,6 +12,7 @@ import uuid
 
 from src.core.config import immutable_referee_paths
 from src.core.store import FlywheelStore
+from src.rsi.archive import record_evolution_proposal, update_proposal
 
 
 def evaluate_pareto_ab(
@@ -118,9 +119,20 @@ def run_sandboxed_rsi_experiment(
     trigger_metric: str,
     sandbox_parent: Path | None = None,
     apply_merge: bool = False,
+    stage_for_review: bool = True,
+    hypothesis: str = "",
+    category: str = "code_patch",
+    parent_proposal_id: str | None = None,
+    target_id: str | None = None,
     memory_store: Any | None = None,
+    vault_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Run offline RSI candidate patch in an isolated git worktree behind Referee Guard + Gate A + Gate B."""
+    """Run offline RSI candidate patch in an isolated git worktree behind Referee Guard + Gate A + Gate B.
+
+    When Gate A + Gate B pass and apply_merge=False, records the verified patch into
+    evolution_archive and stages a human-in-the-loop pre_approval Review Commit snapshot
+    (plus an optional Obsidian Vault proposal note under 05_rsi_proposals/).
+    """
     repo_root = Path(repo_root).resolve()
     base_tmp = Path(sandbox_parent) if sandbox_parent else (repo_root / "runs/_flywheel/sandbox")
     base_tmp.mkdir(parents=True, exist_ok=True)
@@ -211,6 +223,15 @@ def run_sandboxed_rsi_experiment(
             return res
 
         commit_sha = None
+        patch_contents: dict[str, str] = {}
+        for rel in changed:
+            fp = wt_dir / rel
+            if fp.is_file():
+                try:
+                    patch_contents[rel] = fp.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    pass
+
         if apply_merge:
             subprocess.run(["git", "add", "-A"], cwd=wt_dir, check=True, capture_output=True)
             subprocess.run(
@@ -224,16 +245,98 @@ def run_sandboxed_rsi_experiment(
             ).stdout.strip()
             subprocess.run(["git", "merge", "--ff-only", branch], cwd=repo_root, check=True, capture_output=True)
 
+        prop_id = f"prop-{uuid.uuid4().hex[:8]}"
+        wiki_ref: str | None = None
+        if vault_dir is not None:
+            try:
+                from src.wiki.vault import write_or_append_note
+
+                wiki_rel = f"05_rsi_proposals/{prop_id}.md"
+                note_body = (
+                    f"## 触发指标与研究假设\n\n"
+                    f"- 触发指标：`{trigger_metric}`\n"
+                    f"- 类别：`{category}`\n"
+                    f"- 假设：{hypothesis or '经隔离沙盒验证的结构/配方改进'}\n\n"
+                    f"## 变更文件\n\n"
+                    + ("\n".join(f"- `{p}`" for p in changed) if changed else "- （无文件变更）")
+                    + f"\n\n## Gate A / Gate B 帕累托验证\n\n"
+                    f"- Gate A (`pytest`): PASS\n"
+                    f"- Gate B Pareto: `{ab_result}`\n"
+                    f"- 关联指南：[[04_models_and_recipes/Multi_Engine_Selection]] · [[03_experiments/Evaluation_and_Noise_Band]]\n"
+                )
+                write_or_append_note(
+                    vault_dir,
+                    wiki_rel,
+                    title=f"RSI Proposal {prop_id}: {trigger_metric}",
+                    content=note_body,
+                    frontmatter={
+                        "id": prop_id,
+                        "type": "rsi_proposal",
+                        "targets": [target_id] if target_id else [],
+                        "tags": ["rsi", "proposal", trigger_metric],
+                        "status": "verified" if apply_merge else "draft",
+                    },
+                    log_entry=f"L3b 沙盒提案 [[05_rsi_proposals/{prop_id}]] 通过 Gate A+B（`{trigger_metric}`）",
+                )
+                wiki_ref = wiki_rel
+            except Exception:
+                wiki_ref = None
+
+        prop_status = "COMMITTED" if apply_merge else ("PENDING_REVIEW" if stage_for_review else "COMMITTED")
+        proposal = record_evolution_proposal(
+            store,
+            proposal_id=prop_id,
+            parent_proposal_id=parent_proposal_id,
+            category=category,
+            target_id=target_id,
+            trigger_metric=trigger_metric,
+            hypothesis=hypothesis or f"Sandboxed RSI optimization for {trigger_metric}",
+            changed_files=changed,
+            patch_files=patch_contents,
+            before_metrics=ab_result.get("before") or {},
+            after_metrics=ab_result.get("after") or {},
+            pareto=ab_result,
+            gate_a_pass=True,
+            gate_b_pass=True,
+            wiki_ref=wiki_ref,
+            commit_sha=commit_sha,
+            status=prop_status,
+        )
+
+        review_snap = None
+        if memory_store is not None and stage_for_review and not apply_merge:
+            before_files = {}
+            for rel in changed:
+                orig_fp = repo_root / rel
+                before_files[rel] = orig_fp.read_text(encoding="utf-8")[:2000] if orig_fp.is_file() else None
+            review_snap = memory_store.record_review_snapshot(
+                entity_type="l3b_patch",
+                entity_key=prop_id,
+                action_kind="merge",
+                review_mode="pre_approval",
+                title=f"[L3b] {trigger_metric} ({', '.join(changed[:2]) or 'config'})",
+                before={"files": before_files},
+                after={"proposal_id": prop_id, "changed_files": changed, "pareto": ab_result, "hypothesis": hypothesis},
+                rationale=hypothesis or f"Gate A+B Pareto verified L3b patch for {trigger_metric}",
+                evidence={"patch": patch_meta, "ab": ab_result, "proposal_id": prop_id},
+                wiki_ref=wiki_ref,
+                coalesce_pending=False,
+            )
+            update_proposal(store, prop_id, review_snapshot_id=int(review_snap["id"]))
+
         res = {
             "verification_status": "AB_PASSED",
+            "proposal_id": prop_id,
             "commit": commit_sha,
             "merged": apply_merge,
+            "review_snapshot": review_snap,
+            "wiki_ref": wiki_ref,
             "changed_files": changed,
             "ab": ab_result,
         }
         store.record_rsi_event(
             layer="L3B_OFFLINE",
-            target_id=None,
+            target_id=target_id,
             trigger_metric=trigger_metric,
             before={"patch": patch_meta},
             after=res,
@@ -244,10 +347,11 @@ def run_sandboxed_rsi_experiment(
                 f"rsi_win_{trigger_metric}_{uuid.uuid4().hex[:6]}",
                 kind="principle",
                 role="plain",
+                kb_path=wiki_ref or "",
                 when_to_read=f"复盘 {trigger_metric} 优化或策划下一轮 RSI 改进时阅读",
-                content=f"沙盒 A/B 验证通过（改动：{', '.join(changed) or 'config'}）：{ab_result}",
+                content=f"沙盒 A/B 验证通过（改动：{', '.join(changed) or 'config'}；状态：{prop_status}）：{ab_result}",
                 tags=["rsi", "ab_passed", trigger_metric],
-                evidence={"patch": patch_meta, "ab": ab_result, "commit": commit_sha},
+                evidence={"patch": patch_meta, "ab": ab_result, "commit": commit_sha, "proposal_id": prop_id},
             )
         return res
     finally:

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Layers, Search, X, Zap } from "lucide-react";
-import { Button, Empty, Panel, Segments, Tag } from "./ui";
+import { BookOpen, Check, GitCommitHorizontal, Layers, RotateCcw, Search, X, Zap } from "lucide-react";
+import { Button, Empty, Panel, Segments, Tag, useToast } from "./ui";
 import {
   fetchJson,
+  postJson,
   useApiResource,
   type MemoryOverview,
   type RecallResult,
+  type ReviewSnapshotItem,
 } from "./api";
 import { fmtTime } from "./domain";
 import {
@@ -30,7 +32,7 @@ import DissectionView from "./horon/DissectionView";
 import InspectorSidebar from "./horon/InspectorSidebar";
 import "./horon/horon.css";
 
-type HoronMode = "galaxy" | "dissection" | "audit";
+type HoronMode = "galaxy" | "dissection" | "review" | "audit";
 
 const KIND_LABEL: Record<string, string> = {
   guardrail: "工程护栏",
@@ -43,6 +45,7 @@ const ROLE_FILTERS: [RoleFilter, string][] = [
   ["ALL", "全部"],
   ["guard", "守卫"],
   ["sensor", "传感器"],
+  ["trigger", "策略触发器"],
   ["recipe", "配方"],
   ["principle", "原则/诊断"],
 ];
@@ -65,17 +68,64 @@ function readDemoNodeCount(): number {
   }
 }
 
-export function MemoryView({ dark, epoch }: { dark: boolean; epoch: number }) {
+export function MemoryView({
+  dark,
+  epoch,
+  onOpenWiki,
+}: {
+  dark: boolean;
+  epoch: number;
+  onOpenWiki?: (path: string) => void;
+}) {
+  const toast = useToast();
+  const [localEpoch, setLocalEpoch] = useState(0);
   const demoCount = useMemo(readDemoNodeCount, []);
   const { data: liveMem, loading } = useApiResource<MemoryOverview>(
     demoCount > 0 ? null : "/api/memory/overview",
     15000,
-    epoch,
+    epoch + localEpoch,
   );
+  const { data: reviewData } = useApiResource<{ reviews: ReviewSnapshotItem[] }>(
+    demoCount > 0 ? null : "/api/evolution/reviews?status=all",
+    15000,
+    epoch + localEpoch,
+  );
+  const [busyReviewId, setBusyReviewId] = useState<number | "all" | null>(null);
   const mem = useMemo(
     () => (demoCount > 0 ? generateSyntheticMemory(demoCount) : liveMem),
     [demoCount, liveMem],
   );
+  const allReviews = reviewData?.reviews || liveMem?.reviews || [];
+  const pendingReviews = useMemo(() => allReviews.filter((r) => r.status === "pending"), [allReviews]);
+
+  const handleApproveReview = async (snapshotId: number | null, approveAll = false) => {
+    setBusyReviewId(approveAll ? "all" : snapshotId);
+    try {
+      await postJson("/api/evolution/reviews/approve", {
+        snapshot_id: snapshotId,
+        approve_all: approveAll,
+      });
+      setLocalEpoch((n) => n + 1);
+      toast(approveAll ? "已全部 Approve & Commit" : `已批准并提交 #${snapshotId}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "提交失败");
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
+
+  const handleRollbackReview = async (snapshotId: number) => {
+    setBusyReviewId(snapshotId);
+    try {
+      await postJson("/api/evolution/reviews/rollback", { snapshot_id: snapshotId });
+      setLocalEpoch((n) => n + 1);
+      toast(`已回滚 / 驳回 #${snapshotId}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "回滚失败");
+    } finally {
+      setBusyReviewId(null);
+    }
+  };
 
   const [mode, setMode] = useState<HoronMode>("galaxy");
   const [focalId, setFocalId] = useState<number | null>(null);
@@ -341,7 +391,7 @@ export function MemoryView({ dark, epoch }: { dark: boolean; epoch: number }) {
         </div>
       </div>
 
-      <div className={`horon-root ${dark ? "is-dark" : ""} ${mode === "audit" ? "is-audit" : ""}`}>
+      <div className={`horon-root ${dark ? "is-dark" : ""} ${mode === "audit" || mode === "review" ? "is-audit" : ""}`}>
         {/* Unified Protein Studio Topbar */}
         <header className="horon-topbar">
           <div className="horon-topbar-left">
@@ -354,13 +404,14 @@ export function MemoryView({ dark, epoch }: { dark: boolean; epoch: number }) {
                   setFocalId(pick);
                   setInspectedId(pick);
                 }
-                if (next === "audit") setInspectorOpen(false);
+                if (next === "audit" || next === "review") setInspectorOpen(false);
                 setMode(next);
               }}
               ariaLabel="Horon 视图切换"
               items={[
                 ["galaxy", "全局图谱"],
                 ["dissection", "邻域聚焦"],
+                ["review", `待审与提交 (${pendingReviews.length})`],
                 ["audit", `清单与审计 (${concepts.length})`],
               ]}
             />
@@ -656,6 +707,107 @@ export function MemoryView({ dark, epoch }: { dark: boolean; epoch: number }) {
             />
           )}
 
+          {mode === "review" && (
+            <div className="horon-audit-scroll">
+              <div className="horon-audit-card">
+                <div className="horon-audit-head">
+                  <div>
+                    <h3>
+                      <GitCommitHorizontal size={15} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+                      Horon Review &amp; Commit 人类监督队列 ({pendingReviews.length} 待审)
+                    </h3>
+                    <span>
+                      低风险记忆/温和策略变更自动生效并留基线快照（可一键 Rollback）；高杠杆 Guard / Trigger / L3b 补丁需人工 Approve 才激活
+                    </span>
+                  </div>
+                  {pendingReviews.length > 1 && (
+                    <Button
+                      size="sm"
+                      disabled={busyReviewId !== null}
+                      onClick={() => void handleApproveReview(null, true)}
+                    >
+                      <Check size={13} />
+                      <span>全部 Approve &amp; Commit</span>
+                    </Button>
+                  )}
+                </div>
+
+                {allReviews.length === 0 ? (
+                  <div className="horon-audit-empty">
+                    暂无待审进化快照（当 Agent 新增记忆、触发策略微调或提出 L3b 沙盒补丁时会自动汇聚至此供你把关）
+                  </div>
+                ) : (
+                  <div className="review-card-list">
+                    {allReviews.map((rv) => {
+                      const isPending = rv.status === "pending";
+                      return (
+                        <div key={rv.id} className={"review-item-card" + (isPending ? " is-pending" : "")}>
+                          <div className="review-item-head">
+                            <div className="review-item-meta">
+                              <span className="mono">#{rv.id}</span>
+                              <Tag color={rv.review_mode === "pre_approval" ? "amber" : "blue"}>
+                                {rv.review_mode === "pre_approval" ? "Pre-Approval 需批准" : "Post-Commit 可回滚"}
+                              </Tag>
+                              <Tag color="neutral">{rv.entity_type}</Tag>
+                              <Tag status={rv.status === "pending" ? "PENDING_REVIEW" : rv.status.toUpperCase()} />
+                              <strong>{rv.title}</strong>
+                            </div>
+                            <div className="review-item-actions">
+                              {rv.wiki_ref && onOpenWiki && (
+                                <Button variant="ghost" size="sm" onClick={() => onOpenWiki(rv.wiki_ref!)}>
+                                  <BookOpen size={13} />
+                                  <span>查看 Wiki 报告</span>
+                                </Button>
+                              )}
+                              {isPending && (
+                                <>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={busyReviewId !== null}
+                                    onClick={() => void handleRollbackReview(rv.id)}
+                                  >
+                                    <RotateCcw size={13} />
+                                    <span>{rv.review_mode === "pre_approval" ? "驳回" : "回滚"}</span>
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    disabled={busyReviewId !== null}
+                                    onClick={() => void handleApproveReview(rv.id)}
+                                  >
+                                    <Check size={13} />
+                                    <span>Approve &amp; Commit</span>
+                                  </Button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          {rv.rationale && <p className="review-rationale">{rv.rationale}</p>}
+                          <div className="review-diff-grid">
+                            <div className="review-diff-col">
+                              <div className="review-diff-label">变更前 (Baseline)</div>
+                              <pre className="mono">
+                                {rv.before ? JSON.stringify(rv.before, null, 2) : "(新建实体，回滚将删除)"}
+                              </pre>
+                            </div>
+                            <div className="review-diff-col">
+                              <div className="review-diff-label">变更后 (Proposed / Applied)</div>
+                              <pre className="mono">{JSON.stringify(rv.after, null, 2)}</pre>
+                            </div>
+                          </div>
+                          <div className="review-foot mono">
+                            <span>创建于 {fmtTime(rv.created_at)}</span>
+                            {rv.resolved_at && <span>裁决于 {fmtTime(rv.resolved_at)}</span>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {mode === "audit" && (
             <div className="horon-audit-scroll">
               <div className="horon-audit-card">
@@ -736,7 +888,7 @@ export function MemoryView({ dark, epoch }: { dark: boolean; epoch: number }) {
             </div>
           )}
 
-          {mode !== "audit" && (
+          {mode !== "audit" && mode !== "review" && (
             <InspectorSidebar
               concept={inspectedConcept}
               open={inspectorOpen && Boolean(inspectedConcept)}
@@ -747,6 +899,7 @@ export function MemoryView({ dark, epoch }: { dark: boolean; epoch: number }) {
                 setInspectedId(null);
               }}
               onNavigate={handleNavigate}
+              onOpenWiki={onOpenWiki}
               onWidthChange={setInspectorWidth}
             />
           )}

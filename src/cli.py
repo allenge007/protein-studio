@@ -18,8 +18,26 @@ from src.memory import (
     process_sensor_event,
     recall_sag2,
 )
-from src.rsi import evaluate_offline_rsi_triggers, run_online_rsi_cycle
+from src.rsi import (
+    apply_or_stage_policy_shift,
+    evaluate_offline_rsi_triggers,
+    list_archive,
+    load_strategy_policy,
+    resolve_review_approve,
+    resolve_review_rollback,
+    run_online_rsi_cycle,
+)
+from src.wiki import (
+    WikiIndex,
+    ensure_vault_initialized,
+    list_vault_notes,
+    read_vault_note,
+    resolve_wiki_index_db,
+    search_sag_wiki,
+    write_or_append_note,
+)
 from src.worker import DualEngineWorkGenerator, FlywheelRunner, RunnerConfig, make_official_esmfold2_digest_fn
+from src.worker.engine_registry import compute_engine_scorecards
 
 
 def build_status_summary(project: Path, store: FlywheelStore, mem: MemoryStore) -> dict[str, Any]:
@@ -55,6 +73,7 @@ def build_status_summary(project: Path, store: FlywheelStore, mem: MemoryStore) 
         "disk_hold": store.get_flag("disk_hold", {"active": False}),
         "targets": targets,
         "memory": mem.overview()["counts"],
+        "strategy_policy": load_strategy_policy(store),
         "offline_rsi_triggers": evaluate_offline_rsi_triggers(store),
     }
 
@@ -104,10 +123,45 @@ def main(argv: list[str] | None = None) -> None:
     mem_gd.add_argument("tool")
     mem_gd.add_argument("args_json")
     mem_sn = mem_sub.add_parser("sense")
-    mem_sn.add_argument("event_type", choices=["user_message", "tool_call", "tool_result", "eval_settled"])
+    mem_sn.add_argument("event_type", choices=["user_message", "tool_call", "tool_result", "eval_settled", "rsi_tick", "failure_burst", "arm_stagnant"])
     mem_sn.add_argument("payload")
     mem_sn.add_argument("--tool", default=None)
     mem_sn.add_argument("--offline", action="store_true")
+
+    rev_p = sub.add_parser("review", help="Human-in-the-loop Review Commit queue, RSI agendas, dynamic policy, and engine scorecards")
+    rev_sub = rev_p.add_subparsers(dest="rev_cmd", required=True)
+    rev_ls = rev_sub.add_parser("list")
+    rev_ls.add_argument("--status", default="pending")
+    rev_ap = rev_sub.add_parser("approve")
+    rev_ap.add_argument("snapshot_id", nargs="?", type=int, default=None)
+    rev_ap.add_argument("--all", dest="approve_all", action="store_true")
+    rev_ap.add_argument("--git-commit", action="store_true")
+    rev_rb = rev_sub.add_parser("rollback")
+    rev_rb.add_argument("snapshot_id", type=int)
+    rev_ag = rev_sub.add_parser("agendas")
+    rev_ag.add_argument("--status", default="OPEN")
+    rev_sub.add_parser("policy")
+    rev_sub.add_parser("engines")
+    rev_sub.add_parser("archive")
+
+    wiki_p = sub.add_parser("wiki", help="Operate Obsidian-compatible Markdown research vault & SAG2-Wiki multi-hop search")
+    wiki_sub = wiki_p.add_subparsers(dest="wiki_cmd", required=True)
+    wiki_sub.add_parser("init")
+    wiki_tr = wiki_sub.add_parser("tree")
+    wiki_tr.add_argument("--folder", default=None)
+    wiki_sc = wiki_sub.add_parser("search")
+    wiki_sc.add_argument("query")
+    wiki_sc.add_argument("--target", default=None)
+    wiki_sc.add_argument("--type", dest="note_type", default=None)
+    wiki_sc.add_argument("--hops", type=int, default=2)
+    wiki_sc.add_argument("--limit", type=int, default=8)
+    wiki_sc.add_argument("--offline", action="store_true")
+    wiki_rd = wiki_sub.add_parser("read")
+    wiki_rd.add_argument("path")
+    wiki_rd.add_argument("--start", type=int, default=None)
+    wiki_rd.add_argument("--end", type=int, default=None)
+    wiki_lk = wiki_sub.add_parser("links")
+    wiki_lk.add_argument("path")
 
     sub.add_parser("gc", help="Enforce 4-tier disk quota (10 GB soft / 20 GB hard)")
 
@@ -190,6 +244,57 @@ def main(argv: list[str] | None = None) -> None:
             jcfg = load_jev_config(project)
             lit = process_sensor_event(mem, args.event_type, args.payload, tool_name=args.tool, jev_cfg=jcfg, use_jev=not args.offline)
             print(json.dumps({"lit": lit}, indent=2, ensure_ascii=False))
+    elif args.cmd == "review":
+        if args.rev_cmd == "list":
+            print(json.dumps({"reviews": mem.list_reviews(status=args.status)}, indent=2, ensure_ascii=False))
+        elif args.rev_cmd == "approve":
+            res = resolve_review_approve(
+                project, store, mem,
+                snapshot_id=args.snapshot_id,
+                approve_all=bool(args.approve_all),
+                git_commit_l3b=bool(args.git_commit),
+            )
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        elif args.rev_cmd == "rollback":
+            print(json.dumps(resolve_review_rollback(store, mem, int(args.snapshot_id)), indent=2, ensure_ascii=False))
+        elif args.rev_cmd == "agendas":
+            print(json.dumps({"agendas": mem.list_agendas(status=args.status)}, indent=2, ensure_ascii=False))
+        elif args.rev_cmd == "policy":
+            print(json.dumps(load_strategy_policy(store), indent=2, ensure_ascii=False))
+        elif args.rev_cmd == "engines":
+            print(json.dumps({"engines": compute_engine_scorecards(store)}, indent=2, ensure_ascii=False))
+        elif args.rev_cmd == "archive":
+            print(json.dumps({"archive": list_archive(store)}, indent=2, ensure_ascii=False))
+    elif args.cmd == "wiki":
+        vdir = ensure_vault_initialized(project)
+        idx_db = resolve_wiki_index_db(project)
+        if args.wiki_cmd == "init":
+            sync = WikiIndex(idx_db).sync(vdir)
+            print(json.dumps({"vault_dir": str(vdir), "sync": sync}, indent=2, ensure_ascii=False))
+        elif args.wiki_cmd == "tree":
+            sync = WikiIndex(idx_db).sync(vdir)
+            print(json.dumps({"vault_dir": str(vdir), "sync": sync, "notes": list_vault_notes(vdir, folder=args.folder)}, indent=2, ensure_ascii=False))
+        elif args.wiki_cmd == "search":
+            jcfg = load_jev_config(project)
+            res = search_sag_wiki(
+                vdir, idx_db, args.query,
+                target_id=args.target.upper() if args.target else None,
+                note_type=args.note_type,
+                max_hops=int(args.hops),
+                limit=int(args.limit),
+                offline=bool(args.offline),
+                jev_cfg=jcfg,
+            )
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        elif args.wiki_cmd == "read":
+            note = read_vault_note(vdir, args.path, start_line=args.start, end_line=args.end)
+            idx = WikiIndex(idx_db)
+            idx.sync(vdir)
+            print(json.dumps({"note": note, "links": idx.get_links(note["path"])}, indent=2, ensure_ascii=False))
+        elif args.wiki_cmd == "links":
+            idx = WikiIndex(idx_db)
+            idx.sync(vdir)
+            print(json.dumps(idx.get_links(args.path), indent=2, ensure_ascii=False))
     elif args.cmd == "dashboard":
         from src.dashboard import create_dashboard_server
         srv = create_dashboard_server(project, host=args.host, port=args.port)

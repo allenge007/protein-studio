@@ -4,6 +4,7 @@ import { MotionConfig } from "motion/react";
 import {
   Activity,
   ArrowUpRight,
+  BookOpen,
   BrainCircuit,
   Cpu,
   FlaskConical,
@@ -35,13 +36,15 @@ import { OverviewView } from "./OverviewView";
 import { CandidatesView } from "./CandidatesView";
 import { MemoryView } from "./MemoryView";
 import { RsiComputeView } from "./RsiComputeView";
+import { WikiView } from "./WikiView";
 import { SettingsModal } from "./SettingsModal";
 import "./style.css";
 
 const NAV_ITEMS = [
   ["workbench", "工作台", Workflow],
   ["target", "研究靶点", FlaskConical],
-  ["memory", "Horon 记忆与召回", BrainCircuit],
+  ["memory", "Horon 记忆与审阅", BrainCircuit],
+  ["wiki", "科研知识库", BookOpen],
   ["cluster", "RSI 与算力集群", Cpu],
 ] as const;
 
@@ -60,6 +63,7 @@ function StudioShell() {
   const [view, setView] = useState<ViewId>("workbench");
   const [selectedTarget, setSelectedTarget] = useState("EGFR");
   const [selectedCandidate, setSelectedCandidate] = useState<string | undefined>(undefined);
+  const [wikiPath, setWikiPath] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -127,7 +131,7 @@ function StudioShell() {
       } else if (e.key.toLowerCase() === "r" && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         manualRefresh();
-      } else if (["1", "2", "3", "4"].includes(e.key)) {
+      } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
         const entry = NAV_ITEMS[Number(e.key) - 1];
         if (entry) setView(entry[0]);
       } else if (e.key === "Escape") {
@@ -143,6 +147,12 @@ function StudioShell() {
     setSelectedTarget(targetId);
     setSelectedCandidate(candidateId);
     setView("target");
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  };
+
+  const handleOpenWiki = (path?: string) => {
+    if (path) setWikiPath(path);
+    setView("wiki");
     if (contentRef.current) contentRef.current.scrollTop = 0;
   };
 
@@ -336,8 +346,21 @@ function StudioShell() {
                 epoch={epoch}
               />
             )}
-            {view === "memory" && <MemoryView dark={dark} epoch={epoch} />}
-            {view === "cluster" && <RsiComputeView epoch={epoch} />}
+            {view === "memory" && <MemoryView dark={dark} epoch={epoch} onOpenWiki={handleOpenWiki} />}
+            {view === "wiki" && (
+              <WikiView
+                epoch={epoch}
+                initialPath={wikiPath}
+                onOpenMemory={() => setView("memory")}
+              />
+            )}
+            {view === "cluster" && (
+              <RsiComputeView
+                epoch={epoch}
+                onOpenWiki={handleOpenWiki}
+                onOpenMemory={() => setView("memory")}
+              />
+            )}
           </main>
         </div>
 

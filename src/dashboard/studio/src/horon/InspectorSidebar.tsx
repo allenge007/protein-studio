@@ -16,6 +16,7 @@ interface Props {
   onFocusDissection?: (id: number) => void;
   onClose: () => void;
   onNavigate: (id: number) => void;
+  onOpenWiki?: (path: string) => void;
   onWidthChange?: (width: number) => void;
 }
 
@@ -47,6 +48,7 @@ const ROLE_NAME: Record<Role, string> = {
   sensor: "传感器 (Sensor)",
   logic: "逻辑门 (Logic)",
   guard: "工具守卫 (Guard)",
+  trigger: "策略触发器 (Trigger)",
 };
 
 const KIND_NAME: Record<string, string> = {
@@ -61,6 +63,9 @@ const EVENT_TEXT: Record<string, string> = {
   model_message: "Agent 输出",
   tool_call: "工具调用前",
   tool_result: "工具返回后",
+  rsi_tick: "RSI 生理信号",
+  failure_burst: "失败模式突发",
+  arm_stagnant: "Arm 收敛停滞",
 };
 
 export default function InspectorSidebar({
@@ -70,6 +75,7 @@ export default function InspectorSidebar({
   onFocusDissection,
   onClose,
   onNavigate,
+  onOpenWiki,
   onWidthChange,
 }: Props) {
   const [width, setWidth] = useState(loadInspectorWidth);
@@ -164,6 +170,9 @@ export default function InspectorSidebar({
               </span>
             )}
             {concept.target_id && <span>靶点 {concept.target_id}</span>}
+            {Boolean(concept.pending_approval) && (
+              <span className="meta-too-long">待人工批准</span>
+            )}
             {concept.byte_size > 0 && (
               <span className={tooLong ? "meta-too-long" : undefined}>
                 {formatBytes(concept.byte_size)}
@@ -240,6 +249,46 @@ export default function InspectorSidebar({
                   ))}
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {concept.kb_path && (
+          <div className="inspector-section">
+            <h3 className="section-label">关联科研知识库 (Obsidian Vault)</h3>
+            <div className="chip-list">
+              {onOpenWiki ? (
+                <button
+                  type="button"
+                  className="chip chip-link chip-chain"
+                  onClick={() => onOpenWiki(concept.kb_path!)}
+                >
+                  📖 {concept.kb_path}
+                </button>
+              ) : (
+                <code className="hook-tool">{concept.kb_path}</code>
+              )}
+            </div>
+          </div>
+        )}
+
+        {concept.policy_trigger && (
+          <div className="inspector-section">
+            <h3 className="section-label">RSI 策略触发器 (Policy Trigger)</h3>
+            <div className="hook-list">
+              <div className="hook-card">
+                <div className="hook-event">
+                  <code className="hook-tool">{concept.policy_trigger.action_type}</code>
+                  <span className="field-label" style={{ marginBottom: 0 }}>
+                    冷却 {concept.policy_trigger.cooldown_hours}h ·{" "}
+                    {concept.policy_trigger.requires_approval ? "高杠杆预审" : "有界自动提交"}
+                  </span>
+                </div>
+                <div className="hook-pattern">
+                  <span className="field-label">动作载荷</span>
+                  <code>{JSON.stringify(concept.policy_trigger.action_payload)}</code>
+                </div>
+              </div>
             </div>
           </div>
         )}

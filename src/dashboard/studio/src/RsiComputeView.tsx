@@ -1,7 +1,16 @@
 import { useId, useMemo, useState } from "react";
-import { Cpu, Server, ShieldCheck } from "lucide-react";
-import { Button, Empty, Meter, Panel, SearchField, Segments, Stat, Tag } from "./ui";
-import { useApiResource, type ClusterSnapshot, type TelemetryPayload } from "./api";
+import { BookOpen, Cpu, GitBranch, Server, Sliders, Sparkles, Zap } from "lucide-react";
+import { Button, Empty, Meter, Panel, SearchField, Segments, Stat, Tag, useToast } from "./ui";
+import {
+  postJson,
+  useApiResource,
+  type ClusterSnapshot,
+  type EngineScorecard,
+  type EvolutionProposalItem,
+  type ResearchAgendaItem,
+  type StrategyPolicy,
+  type TelemetryPayload,
+} from "./api";
 import { fmtTime } from "./domain";
 
 function MiniSparkline({ values, accent }: { values: number[]; accent?: string }) {
@@ -35,9 +44,59 @@ function MiniSparkline({ values, accent }: { values: number[]; accent?: string }
   );
 }
 
-export function RsiComputeView({ epoch }: { epoch: number }) {
-  const { data: tel, loading: telLoading } = useApiResource<TelemetryPayload>("/api/flywheel/telemetry", 15000, epoch);
-  const { data: cluster, loading: clusterLoading } = useApiResource<ClusterSnapshot>("/api/flywheel/cluster", 15000, epoch);
+export function RsiComputeView({
+  epoch,
+  onOpenWiki,
+  onOpenMemory,
+}: {
+  epoch: number;
+  onOpenWiki?: (path: string) => void;
+  onOpenMemory?: () => void;
+}) {
+  const toast = useToast();
+  const [localEpoch, setLocalEpoch] = useState(0);
+  const { data: tel, loading: telLoading } = useApiResource<TelemetryPayload>("/api/flywheel/telemetry", 15000, epoch + localEpoch);
+  const { data: cluster, loading: clusterLoading } = useApiResource<ClusterSnapshot>("/api/flywheel/cluster", 15000, epoch + localEpoch);
+  const { data: policyData } = useApiResource<{ policy: StrategyPolicy; engines: EngineScorecard[] }>(
+    "/api/evolution/policy",
+    15000,
+    epoch + localEpoch,
+  );
+  const { data: agendaData } = useApiResource<{ agendas: ResearchAgendaItem[] }>(
+    "/api/evolution/agendas?status=all",
+    15000,
+    epoch + localEpoch,
+  );
+  const { data: archiveData } = useApiResource<{ archive: EvolutionProposalItem[] }>(
+    "/api/evolution/archive",
+    20000,
+    epoch + localEpoch,
+  );
+  const [updatingPolicy, setUpdatingPolicy] = useState(false);
+
+  const policy = policyData?.policy;
+  const engines = policyData?.engines || [];
+  const agendas = agendaData?.agendas || [];
+  const openAgendas = agendas.filter((a) => a.status === "OPEN");
+  const archive = archiveData?.archive || [];
+
+  const nudgeGenRatio = async (delta: number) => {
+    if (!policy) return;
+    setUpdatingPolicy(true);
+    try {
+      const next = Math.max(0.15, Math.min(0.8, Number((policy.gen_eval_slot_ratio + delta).toFixed(2))));
+      const res = await postJson<{ applied?: boolean }>("/api/evolution/policy", {
+        policy_patch: { gen_eval_slot_ratio: next },
+        rationale: `Studio UI 调整 gen:eval 算力配比至 ${Math.round(next * 100)}:${Math.round((1 - next) * 100)}`,
+      });
+      setLocalEpoch((n) => n + 1);
+      toast(res.applied ? `已更新 gen:eval 配比并记录可回滚快照` : `大幅调整已送入 Horon 待审队列`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "策略更新失败");
+    } finally {
+      setUpdatingPolicy(false);
+    }
+  };
 
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
@@ -145,20 +204,200 @@ export function RsiComputeView({ epoch }: { epoch: number }) {
       </section>
 
       <Panel
-        title="L3b 离线代码自进化触发守卫"
-        subtitle="锁定 src/science/scoring/esmfold2_runner.py、metrics.py 与 submit_gate.py 不可篡改；仅当 Gate A (pytest) 与 Gate B (多维 Pareto) 双通时允许合入"
+        title="动态策略与 Gen:Eval 算力配比（E1 自适应控制）"
+        subtitle="按队列负载与多引擎收益动态分配生成槽位 vs 官方裁判槽位（单侧空载时自动让渡零空转；所有变更自动留 Review 快照）"
+        action={
+          policy && (
+            <div className="actions">
+              <Button variant="outline" size="sm" disabled={updatingPolicy} onClick={() => void nudgeGenRatio(-0.1)}>
+                <Sliders size={13} />
+                <span>偏重评价 (-10%)</span>
+              </Button>
+              <Button variant="outline" size="sm" disabled={updatingPolicy} onClick={() => void nudgeGenRatio(0.1)}>
+                <Sparkles size={13} />
+                <span>偏重生成 (+10%)</span>
+              </Button>
+            </div>
+          )
+        }
       >
-        <div className="fw-trigger-row">
+        {policy ? (
+          <div className="rsi-policy-box">
+            <div className="rsi-ratio-header">
+              <span>
+                生成优化槽位 <strong className="mono">{Math.round(policy.gen_eval_slot_ratio * 100)}%</strong>
+              </span>
+              <span className="mono" style={{ color: "var(--muted-foreground)", fontSize: 11.5 }}>
+                探索占比 {Math.round(policy.explore_share * 100)}% · UCB c={policy.ucb_c} · 噪声带 {policy.noise_band}
+              </span>
+              <span>
+                ESMFold2 裁判槽位 <strong className="mono">{Math.round((1 - policy.gen_eval_slot_ratio) * 100)}%</strong>
+              </span>
+            </div>
+            <div className="rsi-ratio-bar">
+              <div className="rsi-ratio-gen" style={{ width: `${Math.round(policy.gen_eval_slot_ratio * 100)}%` }} />
+              <div className="rsi-ratio-eval" style={{ width: `${Math.round((1 - policy.gen_eval_slot_ratio) * 100)}%` }} />
+            </div>
+          </div>
+        ) : (
+          <Empty>正在读取动态策略…</Empty>
+        )}
+      </Panel>
+
+      <Panel
+        title="统一多模型生成器画像（EngineRegistry）"
+        subtitle="RFD4 / Local CDR / BindCraft2 / PPIFlow / PointPolish 统一纳入多臂 Bandit 权重与实证效率追踪"
+      >
+        {engines.length === 0 ? (
+          <Empty>暂无引擎统计</Empty>
+        ) : (
+          <div className="fw-table-wrap">
+            <table className="fw-table">
+              <thead>
+                <tr>
+                  <th>引擎模式</th>
+                  <th>类型</th>
+                  <th>策略权重</th>
+                  <th>活跃臂</th>
+                  <th>候选 / 强命中</th>
+                  <th>均值 / 最高 ipSAE</th>
+                  <th>失败签名率</th>
+                  <th>GPU·h</th>
+                </tr>
+              </thead>
+              <tbody>
+                {engines.map((eg) => (
+                  <tr key={eg.mode}>
+                    <td>
+                      <strong>{eg.display_name}</strong>
+                      <div className="mono" style={{ fontSize: 11, color: "var(--muted-foreground)" }}>{eg.mode}</div>
+                    </td>
+                    <td>
+                      <Tag color={eg.compute_stage === "gen" ? "blue" : "green"}>
+                        {eg.compute_stage === "gen" ? "GPU 生成" : "CPU 变异+裁判"}
+                      </Tag>
+                    </td>
+                    <td className="mono">
+                      <strong>{(policy?.engine_weights?.[eg.mode] ?? 1).toFixed(2)}×</strong>
+                    </td>
+                    <td className="mono">{eg.active_arms} / {eg.total_arms}</td>
+                    <td className="mono">{eg.candidates} / {eg.strong_hits}</td>
+                    <td className="mono">
+                      {eg.avg_ipsae != null ? eg.avg_ipsae.toFixed(3) : "—"} / {eg.max_ipsae != null ? eg.max_ipsae.toFixed(3) : "—"}
+                    </td>
+                    <td className="mono">{(eg.fail_sig_rate * 100).toFixed(0)}%</td>
+                    <td className="mono">{eg.gpu_hours.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
+      <Panel
+        title={`Horon 策略神经元研究议程 (${openAgendas.length} 待处理)`}
+        subtitle="当 Horon Sensor 捕获停滞、表位失联暴发或队列失衡并点亮 Trigger 神经元时自动产出定向调研/切模型议程"
+        action={
+          onOpenMemory && (
+            <Button variant="outline" size="sm" onClick={onOpenMemory}>
+              <Zap size={13} />
+              <span>前往 Review Commit 审核</span>
+            </Button>
+          )
+        }
+      >
+        {agendas.length === 0 ? (
+          <Empty>当前无待处理策略议程（所有赛道运行平稳；当主力精修臂连续 2 轮撞 0.008 天花板或出现表位失联暴发时自动触发）</Empty>
+        ) : (
+          <div className="fw-table-wrap">
+            <table className="fw-table">
+              <thead>
+                <tr>
+                  <th>议程类型</th>
+                  <th>靶点</th>
+                  <th>触发神经元</th>
+                  <th>建议研究动作</th>
+                  <th>状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {agendas.map((ag) => (
+                  <tr key={ag.agenda_id}>
+                    <td><Tag color="blue">{ag.agenda_type}</Tag></td>
+                    <td><strong>{ag.target_id || "GLOBAL"}</strong></td>
+                    <td className="mono">{ag.source_concept}</td>
+                    <td>{ag.summary}</td>
+                    <td><Tag status={ag.status} /></td>
+                    <td>
+                      {ag.wiki_ref && onOpenWiki && (
+                        <Button variant="ghost" size="sm" onClick={() => onOpenWiki(ag.wiki_ref!)}>
+                          <BookOpen size={12} />
+                          <span>Wiki</span>
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
+      <Panel
+        title="L3b 离线沙盒演进档案库（DGM Evolution Archive）"
+        subtitle="锁定 src/science/scoring/esmfold2_runner.py、metrics.py 与 submit_gate.py 不可篡改；Gate A + Gate B 双通后进入人工 Review Commit 队列"
+      >
+        <div className="fw-trigger-row" style={{ marginBottom: archive.length ? 12 : 0 }}>
           <Tag color={trig?.should_trigger ? "amber" : "green"}>
             {trig?.should_trigger ? "建议启动 L3b Worktree 沙盒" : "当前系统稳态运行"}
           </Tag>
-          <span className="mono">遥测窗口: {snaps.length}</span>
+          <span className="mono">遥测窗口: {snaps.length} · 演进档案: {archive.length} 条</span>
           {(trig?.triggers || []).length > 0 ? (
             <span>触发依据: {trig!.triggers!.join(" · ")}</span>
           ) : (
             <span className="fw-subcell">GPU 有效率、队列饥饿与磁盘水位均处于健康区间</span>
           )}
         </div>
+        {archive.length > 0 && (
+          <div className="fw-table-wrap">
+            <table className="fw-table">
+              <thead>
+                <tr>
+                  <th>提案 ID</th>
+                  <th>类别</th>
+                  <th>假设与目标</th>
+                  <th>改动文件</th>
+                  <th>门禁 A/B</th>
+                  <th>状态</th>
+                  <th>报告</th>
+                </tr>
+              </thead>
+              <tbody>
+                {archive.map((ar) => (
+                  <tr key={ar.proposal_id}>
+                    <td className="mono"><GitBranch size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />{ar.proposal_id}</td>
+                    <td><Tag color="blue">{ar.category}</Tag></td>
+                    <td>{ar.hypothesis}</td>
+                    <td className="mono">{ar.changed_files.join(", ") || "—"}</td>
+                    <td className="mono">{ar.gate_a_pass ? "A✓" : "A×"} / {ar.gate_b_pass ? "B✓" : "B×"}</td>
+                    <td><Tag status={ar.status} /></td>
+                    <td>
+                      {ar.wiki_ref && onOpenWiki ? (
+                        <Button variant="ghost" size="sm" onClick={() => onOpenWiki(ar.wiki_ref!)}>
+                          <BookOpen size={12} />
+                          <span>提案</span>
+                        </Button>
+                      ) : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Panel>
 
       {/* RSI Audit Table */}

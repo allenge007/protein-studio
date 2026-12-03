@@ -15,7 +15,7 @@ export const EDGE_CULL_THRESHOLD = 24;
 /** Enable viewport DOM culling above this rendered node count. */
 export const VIEWPORT_CULL_THRESHOLD = 40;
 
-export type RoleFilter = "ALL" | "guard" | "sensor" | "recipe" | "principle";
+export type RoleFilter = "ALL" | "guard" | "sensor" | "trigger" | "recipe" | "principle";
 export type DensityMode = "auto" | "flat" | "cluster";
 
 export interface GraphFilterState {
@@ -65,6 +65,7 @@ export function matchesRoleFilter(node: HoronGraphNode, role: RoleFilter): boole
   if (role === "ALL") return true;
   if (role === "guard") return node.role === "guard";
   if (role === "sensor") return node.role === "sensor";
+  if (role === "trigger") return node.role === "trigger";
   if (role === "recipe") return node.kind === "recipe";
   // "principle" covers scientific principles & failure diagnostics
   return node.role === "plain" && node.kind !== "recipe";

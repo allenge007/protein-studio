@@ -47,12 +47,15 @@ def test_mcp_stdio_protocol_all_10_tools_and_horon_guard(tmp_path: Path):
         {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "submit_batch", "arguments": {"target_id": "TFR1", "arm_id": "TFR1-partial-v8", "kind": "ESMFOLD2_SCORE", "requested_vram_gb": 22.0, "esmc_offload": True}}},
         {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "memory_upsert", "arguments": {"name": "principle_test_egfr", "when_to_read": "EGFR 精修时", "content": "RFD4 t=0.03 有效"}}},
         {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "rsi_online_step", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "wiki_write", "arguments": {"path": "01_targets/TFR1.md", "title": "TFR1 MCP Note", "content": "TFR1 dimer requires esmc_offload."}}},
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "wiki_query", "arguments": {"query": "TFR1 esmc_offload", "offline": True}}},
+        {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "evolution_review", "arguments": {"action": "list_reviews"}}},
     ]
 
     resps = {r["id"]: r for r in _rpc_roundtrip(tmp_path, reqs)}
     assert resps[1]["result"]["serverInfo"]["name"] == "protein-design"
     listed_names = [t["name"] for t in resps[2]["result"]["tools"]]
-    assert len(listed_names) == len(TOOL_DEFINITIONS) == 10
+    assert len(listed_names) == len(TOOL_DEFINITIONS) == 13
 
     status_payload = json.loads(resps[3]["result"]["content"][0]["text"])
     assert status_payload["counts"]["candidates"] == 1
@@ -77,6 +80,9 @@ def test_mcp_stdio_protocol_all_10_tools_and_horon_guard(tmp_path: Path):
     ok_job = json.loads(resps[8]["result"]["content"][0]["text"])
     assert ok_job["ok"] is True and ok_job["requested_vram_gb"] == 22.0
 
-    # Req 9 & 10 succeeded
+    # Req 9..13 succeeded
     assert json.loads(resps[9]["result"]["content"][0]["text"])["ok"] is True
     assert "telemetry_snap_id" in json.loads(resps[10]["result"]["content"][0]["text"])
+    assert json.loads(resps[11]["result"]["content"][0]["text"])["ok"] is True
+    assert len(json.loads(resps[12]["result"]["content"][0]["text"])["hits"]) >= 1
+    assert "reviews" in json.loads(resps[13]["result"]["content"][0]["text"])

@@ -144,6 +144,163 @@ describe("Protein Studio vNext (restored authentic style)", () => {
         if (url.includes("/api/flywheel/overview")) return okJson(MOCK_OVERVIEW);
         if (url.includes("/api/flywheel/elites")) return okJson({ target_id: "EGFR", elites: [] });
         if (url.includes("/api/memory/overview")) return okJson(MOCK_MEMORY);
+        if (url.includes("/api/evolution/reviews")) {
+          return okJson({
+            reviews: [
+              {
+                id: 101,
+                entity_type: "policy",
+                entity_key: "strategy_policy",
+                action_kind: "update",
+                review_mode: "pre_approval",
+                status: "pending",
+                title: "切换 TFR1 主力引擎至 BINDCRAFT2_DESIGN",
+                rationale: "RFD4 已触及天花板，建议引入梯度幻觉引擎试验",
+                before: { gen_eval_slot_ratio: 0.45 },
+                after: { gen_eval_slot_ratio: 0.55 },
+                evidence: { target_id: "TFR1" },
+                wiki_ref: "05_rsi_proposals/prop_tfr1.md",
+                created_at: "2026-12-03T08:00:00Z",
+              },
+            ],
+          });
+        }
+        if (url.includes("/api/evolution/agendas")) {
+          return okJson({
+            agendas: [
+              {
+                agenda_id: "ag_1",
+                source_concept: "trigger_alt_engine_research",
+                target_id: "TFR1",
+                agenda_type: "alt_engine_research",
+                priority: 85,
+                summary: "为 TFR1 调研并试验替代生成引擎",
+                payload: {},
+                status: "OPEN",
+                created_at: "2026-12-03T08:00:00Z",
+                updated_at: "2026-12-03T08:00:00Z",
+              },
+            ],
+          });
+        }
+        if (url.includes("/api/evolution/policy")) {
+          return okJson({
+            policy: {
+              gen_eval_slot_ratio: 0.45,
+              explore_share: 0.35,
+              ucb_c: 1.0,
+              cluster_cap_frac: 0.25,
+              noise_band: 0.015,
+              stagnant_limit: 2,
+              promote_min_ipsae: 0.35,
+              engine_weights: {
+                BREADTH_DE_NOVO: 1.0,
+                PARTIAL_DIFFUSION: 1.0,
+                LOCAL_CDR_EVOLVE: 1.0,
+                BINDCRAFT2_DESIGN: 0.85,
+                PPIFLOW_GEN: 0.75,
+                POINT_POLISH: 0.8,
+              },
+            },
+            engines: [
+              {
+                mode: "PARTIAL_DIFFUSION",
+                display_name: "RFD4 Partial Diffusion",
+                compute_stage: "gen",
+                environment: "protein.rfdiffusion.v1",
+                molecule_types: ["VHH", "MINI_BINDER"],
+                active_arms: 2,
+                total_arms: 3,
+                targets_covered: ["EGFR", "TFR1"],
+                candidates: 42,
+                l0_keep: 18,
+                predictions: 30,
+                strong_hits: 10,
+                avg_ipsae: 0.48,
+                max_ipsae: 0.612,
+                fail_sig_rate: 0.1,
+                gpu_hours: 1.5,
+                ctrl_norm_mean: 1.35,
+                efficiency_per_gpu_h: 6.67,
+                kb_path: "04_models_and_recipes/RFD4_Partial_Diffusion.md",
+              },
+            ],
+          });
+        }
+        if (url.includes("/api/evolution/archive")) return okJson({ archive: [] });
+        if (url.includes("/api/wiki/tree")) {
+          return okJson({
+            vault_dir: "/tmp/vault",
+            sync: { indexed: 1, skipped: 0, removed: 0, total_files: 1 },
+            stats: { files: 1, passages: 3, links: 1 },
+            notes: [
+              {
+                path: "01_targets/TFR1.md",
+                folder: "01_targets",
+                title: "TFR1 靶点档案",
+                type: "target",
+                targets: ["TFR1"],
+                tags: ["tfr1", "dimer"],
+                horon_refs: ["guard_tfr1_oom_offload"],
+                links_out: ["Multi_Engine_Selection"],
+                line_count: 40,
+                status: "active",
+                updated: "2026-12-03",
+              },
+            ],
+          });
+        }
+        if (url.includes("/api/wiki/note")) {
+          return okJson({
+            note: {
+              path: "01_targets/TFR1.md",
+              abs_path: "/tmp/vault/01_targets/TFR1.md",
+              title: "TFR1 靶点档案",
+              type: "target",
+              frontmatter: {},
+              targets: ["TFR1"],
+              tags: ["tfr1"],
+              horon_refs: ["guard_tfr1_oom_offload"],
+              links: [{ target: "Multi_Engine_Selection", label: "Multi_Engine_Selection" }],
+              line_count: 40,
+              range: [1, 40],
+              content: "# TFR1 靶点档案\n\n参考 [[Multi_Engine_Selection]]。",
+            },
+            links: {
+              path: "01_targets/TFR1.md",
+              outgoing: [{ dst_target: "Multi_Engine_Selection", dst_path: "04_models_and_recipes/Multi_Engine_Selection.md", label: "Multi_Engine_Selection" }],
+              backlinks: [{ src_path: "index.md", title: "总目录", label: "TFR1" }],
+            },
+          });
+        }
+        if (url.includes("/api/wiki/search")) {
+          return okJson({
+            query: "TFR1",
+            engine: "jev",
+            model: "typesafe/jev-preview",
+            fallback_reason: null,
+            hops: 2,
+            expanded_terms: ["esmc_offload"],
+            hits: [
+              {
+                passage_id: 1,
+                path: "01_targets/TFR1.md",
+                title: "TFR1 靶点档案",
+                type: "target",
+                heading: "显存与糖基化",
+                line_start: 10,
+                line_end: 25,
+                snippet: "TFR1 二聚体需开启 esmc_offload",
+                score: 0.89,
+                hop: 1,
+                via: "jev_direct",
+                targets: ["TFR1"],
+                tags: ["tfr1"],
+                horon_refs: [],
+              },
+            ],
+          });
+        }
         if (url.includes("/api/settings")) {
           return okJson({
             compute_hub_url: "http://127.0.0.1:8771",
@@ -152,6 +309,7 @@ describe("Protein Studio vNext (restored authentic style)", () => {
             jev_enabled: true,
             jev_base_url: "http://127.0.0.1:8000/v1",
             jev_model: "typesafe/jev-preview",
+            wiki_vault_dir: "",
             has_env_file: true,
             settings_path: "configs/local/settings.yaml",
           });
@@ -201,7 +359,7 @@ describe("Protein Studio vNext (restored authentic style)", () => {
       expect(screen.getAllByText("EGFR").length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getByText("Horon 记忆与召回"));
+    fireEvent.click(screen.getByText("Horon 记忆与审阅"));
     await waitFor(() => {
       expect(screen.getByText("Horon 记忆图谱")).toBeTruthy();
       expect(screen.getAllByText(/typesafe\/jev-preview/).length).toBeGreaterThan(0);
@@ -213,9 +371,21 @@ describe("Protein Studio vNext (restored authentic style)", () => {
       expect(screen.getAllByText("guard_tfr1_oom_offload").length).toBeGreaterThan(0);
     });
 
+    fireEvent.click(screen.getByRole("tab", { name: /待审与提交/ }));
+    await waitFor(() => {
+      expect(screen.getByText("切换 TFR1 主力引擎至 BINDCRAFT2_DESIGN")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText("科研知识库"));
+    await waitFor(() => {
+      expect(screen.getByText("科研知识库（Obsidian Vault）")).toBeTruthy();
+      expect(screen.getAllByText("TFR1 靶点档案").length).toBeGreaterThan(0);
+    });
+
     fireEvent.click(screen.getByText("RSI 与算力集群"));
     await waitFor(() => {
       expect(screen.getByText("自进化 RSI 与算力集群")).toBeTruthy();
+      expect(screen.getByText("RFD4 Partial Diffusion")).toBeTruthy();
       expect(screen.getByText("node-94")).toBeTruthy();
     });
 

@@ -169,6 +169,9 @@ export interface MemoryCounts {
   retired: number;
   active_guards: number;
   active_sensors: number;
+  active_triggers?: number;
+  pending_reviews?: number;
+  open_agendas?: number;
   total_hits: number;
   total_helps: number;
   total_blocks: number;
@@ -183,6 +186,8 @@ export interface MemoryConcept {
   target_id?: string | null;
   when_to_read: string;
   content: string;
+  kb_path?: string;
+  pending_approval?: number;
   status: string;
   is_active: number;
   hit_count: number;
@@ -194,6 +199,38 @@ export interface MemoryConcept {
   suggested_next: { id: number; name: string; weight: number }[];
   tool_guard?: { tool: string; args_pattern: string; action: string };
   sensor_hook?: { event_type: string; tool?: string; match_pattern: string; jev_question?: string; jev_threshold?: number };
+  policy_trigger?: { action_type: string; action_payload: Obj; cooldown_hours: number; last_fired_at?: string | null; requires_approval: number };
+  updated_at: string;
+}
+
+export interface ReviewSnapshotItem {
+  id: number;
+  entity_type: "concept" | "policy" | "l3b_patch" | "wiki_proposal";
+  entity_key: string;
+  action_kind: string;
+  review_mode: "post_commit" | "pre_approval";
+  status: "pending" | "approved" | "rolled_back" | "rejected";
+  title: string;
+  rationale: string;
+  before: Obj | null;
+  after: Obj;
+  evidence: Obj;
+  wiki_ref?: string | null;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface ResearchAgendaItem {
+  agenda_id: string;
+  source_concept: string;
+  target_id?: string | null;
+  agenda_type: string;
+  priority: number;
+  summary: string;
+  payload: Obj;
+  status: "OPEN" | "IN_PROGRESS" | "DONE" | "DISMISSED";
+  wiki_ref?: string | null;
+  created_at: string;
   updated_at: string;
 }
 
@@ -203,8 +240,134 @@ export interface MemoryOverview {
   concepts: MemoryConcept[];
   transitions: { from_concept_id: number; from_name: string; to_concept_id: number; to_name: string; weight: number }[];
   inhibitions: { sensor_concept_id: number; sensor_name: string; sensor_active: number; guard_concept_id: number; guard_name: string }[];
+  composes?: { sensor_concept_id: number; sensor_name: string; target_concept_id: number; target_name: string; order_index: number }[];
+  reviews?: ReviewSnapshotItem[];
+  agendas?: ResearchAgendaItem[];
   recent_hook_events: { id: number; event_type: string; tool?: string; concept_name?: string; decision: string; detail: string; created_at: string }[];
   jev: { enabled: boolean; base_url: string; model: string; protocol: string; source: string };
+}
+
+export interface StrategyPolicy {
+  gen_eval_slot_ratio: number;
+  explore_share: number;
+  ucb_c: number;
+  cluster_cap_frac: number;
+  noise_band: number;
+  stagnant_limit: number;
+  promote_min_ipsae: number;
+  engine_weights: Record<string, number>;
+}
+
+export interface EngineScorecard {
+  mode: string;
+  display_name: string;
+  compute_stage: "gen" | "eval";
+  environment: string;
+  molecule_types: string[];
+  active_arms: number;
+  total_arms: number;
+  targets_covered: string[];
+  candidates: number;
+  l0_keep: number;
+  predictions: number;
+  strong_hits: number;
+  avg_ipsae: number | null;
+  max_ipsae: number | null;
+  fail_sig_rate: number;
+  gpu_hours: number;
+  ctrl_norm_mean: number | null;
+  efficiency_per_gpu_h: number | null;
+  kb_path: string;
+}
+
+export interface EvolutionProposalItem {
+  proposal_id: string;
+  parent_proposal_id?: string | null;
+  category: string;
+  target_id?: string | null;
+  trigger_metric: string;
+  hypothesis: string;
+  changed_files: string[];
+  before_metrics: Obj;
+  after_metrics: Obj;
+  pareto: Obj;
+  gate_a_pass: number;
+  gate_b_pass: number;
+  wiki_ref?: string | null;
+  review_snapshot_id?: number | null;
+  commit_sha?: string | null;
+  status: string;
+  created_at: string;
+}
+
+export interface WikiTreeNote {
+  path: string;
+  folder: string;
+  title: string;
+  type: string;
+  targets: string[];
+  tags: string[];
+  horon_refs: string[];
+  links_out: string[];
+  line_count: number;
+  status: string;
+  updated: string;
+}
+
+export interface WikiTreeResponse {
+  vault_dir: string;
+  sync: { indexed: number; skipped: number; removed: number; total_files: number };
+  stats: { files: number; passages: number; links: number };
+  notes: WikiTreeNote[];
+}
+
+export interface WikiNoteResponse {
+  note: {
+    path: string;
+    abs_path: string;
+    title: string;
+    type: string;
+    frontmatter: Obj;
+    targets: string[];
+    tags: string[];
+    horon_refs: string[];
+    links: { target: string; label: string }[];
+    line_count: number;
+    range: [number, number];
+    content: string;
+  };
+  links: {
+    path: string;
+    outgoing: { dst_target: string; dst_path: string | null; label: string }[];
+    backlinks: { src_path: string; title: string; label: string }[];
+  };
+}
+
+export interface WikiSearchHit {
+  passage_id: number;
+  path: string;
+  title: string;
+  type: string;
+  heading: string;
+  line_start: number;
+  line_end: number;
+  snippet: string;
+  score: number;
+  hop: number;
+  via: string;
+  targets: string[];
+  tags: string[];
+  horon_refs: string[];
+}
+
+export interface WikiSearchResult {
+  query: string;
+  engine: string;
+  model?: string | null;
+  fallback_reason?: string | null;
+  hops: number;
+  expanded_terms: string[];
+  hits: WikiSearchHit[];
 }
 
 export interface RecallHit {
@@ -275,6 +438,7 @@ export interface LocalSettingsPayload {
   jev_enabled: boolean;
   jev_base_url: string;
   jev_model: string;
+  wiki_vault_dir?: string;
   has_env_file?: boolean;
   settings_path?: string;
 }

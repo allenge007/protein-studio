@@ -48,7 +48,10 @@ export default function proteinDesignExtension(pi: ExtensionAPI) {
       const st = await runCliJson(root, ["status"], 8_000);
       const c = st.counts || {};
       const m = st.memory || {};
-      lastStatusSummary = `pdesign: ${c.candidates ?? 0} seeds | ${c.active_arms ?? 0} arms | ${c.queued_jobs ?? 0}Q/${c.running_jobs ?? 0}R | Horon ${m.active ?? 0}c/${m.active_guards ?? 0}g`;
+      const rev = m.pending_reviews ?? 0;
+      const ag = m.open_agendas ?? 0;
+      const extra = rev > 0 || ag > 0 ? ` | Rev ${rev} · Ag ${ag}` : "";
+      lastStatusSummary = `pdesign: ${c.candidates ?? 0} seeds | ${c.active_arms ?? 0} arms | ${c.queued_jobs ?? 0}Q/${c.running_jobs ?? 0}R | Horon ${m.active ?? 0}c/${m.active_guards ?? 0}g${extra}`;
       ctx.ui?.setStatus?.("protein-design", lastStatusSummary);
     } catch {
       // Non-fatal: keep Pi responsive even if DB is not initialized yet
@@ -102,9 +105,9 @@ export default function proteinDesignExtension(pi: ExtensionAPI) {
     }
   });
 
-  const subActions = ["status", "elites", "rsi", "recall", "memory", "tick"];
+  const subActions = ["status", "elites", "rsi", "recall", "memory", "review", "agendas", "wiki", "engines", "tick"];
   pi.registerCommand("research", {
-    description: "Inspect flywheel status, MAP-Elites, RSI online step, or Horon+SAG2(JEV) memory",
+    description: "Inspect flywheel status, MAP-Elites, RSI, Horon+SAG2(JEV) memory, Review Commit queue, or Obsidian SAG2-Wiki",
     getArgumentCompletions: (prefix: string) =>
       subActions.filter((a) => a.startsWith(prefix)).map((value) => ({ value, label: value })),
     handler: async (args: string, ctx: ExtensionContext) => {
@@ -119,6 +122,10 @@ export default function proteinDesignExtension(pi: ExtensionAPI) {
         else if (action === "rsi") cliArgs = ["rsi", "online"];
         else if (action === "recall") cliArgs = ["memory", "recall", rest || "TFR1 OOM"];
         else if (action === "memory") cliArgs = ["memory", "status"];
+        else if (action === "review") cliArgs = ["review", "list"];
+        else if (action === "agendas") cliArgs = ["review", "agendas"];
+        else if (action === "engines") cliArgs = ["review", "engines"];
+        else if (action === "wiki") cliArgs = rest ? ["wiki", "search", rest] : ["wiki", "tree"];
         else if (action === "tick") cliArgs = ["worker", "--dry-run"];
         else throw new Error(`Use /research ${subActions.join(" | ")}`);
 

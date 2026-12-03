@@ -45,12 +45,13 @@
 
 | 核心维度 | 设计理念与关键能力 |
 | :--- | :--- |
-| **Pi-Native 反转控制面** | 原生 `pi` 作为唯一 Agent 主脑，通过 **10 个高内聚 MCP 工具**、**5 套科学方法论 Skill** 与超薄扩展（`pi/extension.ts`）直接驱动确定性 Python 科学底座；模型路由与限流交由外部 LLM 网关 + 原生 `pi`（`/model`），零厂商绑定。 |
+| **Pi-Native 反转控制面** | 原生 `pi` 作为唯一 Agent 主脑，通过 **13 个高内聚 MCP 工具**、**5 套科学方法论 Skill** 与超薄扩展（`pi/extension.ts`）直接驱动确定性 Python 科学底座；模型路由与限流交由外部 LLM 网关 + 原生 `pi`（`/model`），零厂商绑定。 |
 | **不可篡改客观裁判** | 锁定官方 `ESMFold2 (fp32 folding + bf16 ESMC) + full_msa + Type==asym ipSAE_min`；每条结果均执行 **零 GPU 独立复算**（误差 `< 1e-5`）与 **G0–G3 确定性代码门禁**，拒绝自然语言“口头核验”。 |
-| **双引擎科学优化** | **广筛探索**（新骨架 × 6–9 ProteinMPNN）+ **双轨精修**（主轨 `RFD4 Partial Diffusion t=0.03/0.05`，辅轨 `PAE 引导 6-位点 CDR 局部进化`）+ 多随机种子 **5-Seed Worst Floor** 晋级机制，配合 MAP-Elites 保持 Top-20 骨架多样性。 |
-| **Horon + SAG2(JEV) 记忆** | 借鉴 [Horon](https://github.com/Dataojitori/horon) 红石逻辑电路，将历史避坑编译为挂在 Pi `tool_call` Hook 上的可执行守卫（如拦截 `TFR1` 同源二聚体 OOM、锁定裁判源码）；支持 **SAG2-JEV** 语义两跳召回与共读联想，断网自动无缝降级至本地零延迟 **FTS5 BM25**。 |
-| **多维数值 RSI 自进化** | **L3a（0-Token 在线）**：实测 VRAM 自校准、MAP-Elites + UCB1 算力分配、噪声带（`≤ 0.008`）收敛停臂、记忆实证增益计数与自动淘汰；**L3b（隔离沙盒 A/B）**：仅在指标结构性越界时于隔离 `git worktree` 中进化代码/配方，过 Gate A 单测 + Gate B 帕累托实跑才合入。 |
-| **0-LLM 永不阻塞飞轮** | 后台 Worker（`src/worker/`）与主脑完全解耦：即使所有 LLM 离线或限流，依旧基于单文件 SQLite WAL 持续派卡、断点续传（PID + 产物数对账）、四级磁盘 GC（10 GB 软回收 / 20 GB 硬熔断）并维持 L3a 在线自校准。 |
+| **六引擎统一科学优化** | `EngineRegistry` 统一纳管 **6 种设计模式**（`RFD4 De Novo + MPNN`、`RFD4 Partial Diffusion`、`PAE 引导 6-位点 CDR`、`BindCraft2 梯度幻觉`、`PPIFlow 流匹配`、`Interface Point Polish`）+ 工作守恒动态 `gen:eval` 槽位配比 + **5-Seed Worst Floor** 与 MAP-Elites Top-20 骨架多样性。 |
+| **Horon 神经反射与审阅提交** | 借鉴 [Horon](https://github.com/Dataojitori/horon) 红石逻辑电路，构建 `Sensor → Logic → Guard / Trigger` 可执行回路（拦截 OOM、锁死裁判、感知停滞并自动发射调研/切模型议程）；配套 **分级人类审阅提交（Review Commit & 1-Click Rollback）**，低风险可回滚、高杠杆必须人工批准。 |
+| **Obsidian 无向量 SAG2-Wiki** | 100% 兼容 **Obsidian** 的 Markdown + `[[wikilinks]]` 科研知识库，沉淀靶点档案、文献综述、模型画像与 RSI 提案；零 Embedding / 零向量库，基于 **SQLite FTS5 BM25 隐式超图 + 双链反向链接 + JEV 多跳判别**，断网无缝回退 BM25。 |
+| **E0–E3 多层可验证 RSI** | **E1（L3a 0-Token + Horon 反射）**：实测 VRAM 自校准、引擎加权 UCB1、`≤ 0.008` 噪声带停臂与 `gen:eval` 动态平衡；**E2（议程驱动多模型试验）**：撞天花板时自动驱动调研与替代引擎试验；**E3（L3b DGM 沙盒档案）**：隔离 `git worktree` 过 Gate A + Gate B 帕累托实跑后进入人类 Review Commit 队列。 |
+| **0-LLM 永不阻塞飞轮** | 后台 Worker（`src/worker/`）与主脑完全解耦：即使所有 LLM 离线或限流，依旧基于单文件 SQLite WAL 持续派卡、断点续传（PID + 产物数对账）、四级磁盘 GC（10 GB 软回收 / 20 GB 硬熔断）并维持 E1 在线自校准。 |
 
 ---
 
@@ -119,15 +120,17 @@ cp configs/settings.example.yaml configs/local/settings.yaml
 ### 3. 初始化记忆与检查基线
 
 ```bash
-# 初始化 Horon 红石守卫与初始科研记忆
+# 初始化 Horon 红石守卫/策略触发器与 Obsidian 科研知识库
 .venv/bin/python -m src.cli memory bootstrap
+.venv/bin/python -m src.cli wiki init
 
-# 查看七赛道基线、队列与 Horon 记忆概览
+# 查看七赛道基线、6 引擎画像、动态策略与 Horon 记忆概览
 .venv/bin/python -m src.cli status
+.venv/bin/python -m src.cli review engines
 
-# 体验 SAG2-JEV 语义召回与离线 BM25 降级
-.venv/bin/python -m src.cli memory recall "TFR1 二聚体跑 ESMFold2 爆显存怎么处理"
-.venv/bin/python -m src.cli memory recall "TFR1 二聚体跑 ESMFold2 爆显存怎么处理" --offline
+# 体验无 Embedding 的 SAG2-Wiki 多跳知识检索与 Horon Review Commit 队列
+.venv/bin/python -m src.cli wiki search "TFR1 二聚体 NO_CONTACT 怎么切换模型"
+.venv/bin/python -m src.cli review list
 ```
 
 ### 4. 三步启动完整科研闭环
@@ -155,16 +158,17 @@ protein_design/
 ├── pi/ & .pi/              # 超薄 Pi 原生扩展（Horon tool_call 护栏、状态条、/research、/dashboard）与 MCP 配置
 ├── src/
 │   ├── core/               # SQLite WAL 账本、四级 GC、本机 settings.yaml 配置加载
-│   ├── science/            # 靶点准备、双引擎生成器（RFD4/MPNN/CDR）、锁定 ESMFold2 裁判、G0–G3 门禁
+│   ├── science/            # 靶点准备、多引擎生成器（RFD4/MPNN/CDR/BindCraft2/PPIFlow/PointPolish）、锁定 ESMFold2 裁判、G0–G3 门禁
 │   ├── compute/            # Compute-Hub 与多节点 GPU 调度抽象层
-│   ├── memory/             # Horon 红石逻辑电路记忆引擎 + SAG2(JEV / BM25) 两跳召回
-│   ├── rsi/                # L3a 0-Token 在线校准 & L3b git-worktree 帕累托沙盒进化
-│   ├── worker/             # 0-LLM 后台保活与断点续传调度器
-│   ├── mcp_server/         # 零外部依赖 JSON-RPC 2.0 MCP Server
-│   └── dashboard/          # Protein Studio（React + Mol* 3D + Horon 知识图谱 + ⚙️ 设置弹窗）
-├── configs/                # 共享科学协议、模板与种子目录（个人配置隔离在 configs/local/）
+│   ├── memory/             # Horon 红石逻辑电路（Sensor/Guard/Trigger）、Review Commit 与 SAG2(JEV/BM25) 两跳召回
+│   ├── wiki/               # Obsidian Markdown 科研知识库、FTS5 双链索引与无 Embedding SAG2-Wiki 多跳引擎
+│   ├── rsi/                # E1–E3 多层自进化（动态策略、Horon 生理反射、DGM 档案库与 git-worktree 帕累托沙盒）
+│   ├── worker/             # 0-LLM 后台保活、EngineRegistry 6 引擎注册与工作守恒 gen:eval 调度器
+│   ├── mcp_server/         # 零外部依赖 JSON-RPC 2.0 MCP Server（13 工具）
+│   └── dashboard/          # Protein Studio（React + Mol* 3D + Horon 图谱与 Review Commit + SAG2-Wiki + RSI 策略台）
+├── configs/                # 共享科学协议、Obsidian 初始模板（vault_template/）与种子目录（个人配置隔离在 configs/local/）
 ├── docs/                   # 权威架构设计文档与视觉资产
-└── tests/                  # 205+ Python 确定性单元测试 & Studio 前端测试
+└── tests/                  # 216+ Python 确定性单元测试 & Studio 前端测试
 ```
 
 ### 延伸阅读

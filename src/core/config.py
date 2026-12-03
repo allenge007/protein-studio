@@ -149,6 +149,7 @@ DEFAULT_LOCAL_SETTINGS: dict[str, Any] = {
     "compute_hub_url": "http://127.0.0.1:8771",
     "compute_hub_token_file": "",
     "project_id": "protein_design",
+    "wiki_vault_dir": "",
     "worker": {
         "max_concurrent": 4,
         "interval_sec": 15.0,
@@ -177,6 +178,7 @@ def load_local_settings(project_root: Path | None) -> dict[str, Any]:
         "compute_hub_url": DEFAULT_LOCAL_SETTINGS["compute_hub_url"],
         "compute_hub_token_file": DEFAULT_LOCAL_SETTINGS["compute_hub_token_file"],
         "project_id": DEFAULT_LOCAL_SETTINGS["project_id"],
+        "wiki_vault_dir": DEFAULT_LOCAL_SETTINGS["wiki_vault_dir"],
         "worker": dict(DEFAULT_LOCAL_SETTINGS["worker"]),
         "memory_jev": dict(DEFAULT_LOCAL_SETTINGS["memory_jev"]),
         "source": "defaults",
@@ -226,6 +228,8 @@ def load_local_settings(project_root: Path | None) -> dict[str, Any]:
                 out["compute_hub_token_file"] = str(raw["compute_hub_token_file"]).strip()
             if raw.get("project_id"):
                 out["project_id"] = str(raw["project_id"]).strip()
+            if raw.get("wiki_vault_dir") is not None:
+                out["wiki_vault_dir"] = str(raw["wiki_vault_dir"]).strip()
             wk = raw.get("worker")
             if isinstance(wk, dict):
                 if wk.get("max_concurrent") is not None:
@@ -254,6 +258,7 @@ def public_local_settings(project_root: Path | None) -> dict[str, Any]:
         "jev_enabled": bool(s["memory_jev"]["enabled"]),
         "jev_base_url": str(s["memory_jev"]["base_url"]).rstrip("/"),
         "jev_model": str(s["memory_jev"]["model"]),
+        "wiki_vault_dir": str(s.get("wiki_vault_dir") or ""),
         "has_env_file": bool(s["memory_jev"].get("env_file")),
         "settings_path": "configs/local/settings.yaml",
     }
@@ -337,6 +342,11 @@ def save_local_settings(project_root: Path, patch: dict[str, Any]) -> dict[str, 
     out_doc = dict(existing_doc)
     out_doc["compute_hub_url"] = compute_hub_url
     out_doc.setdefault("project_id", current["project_id"])
+    if "wiki_vault_dir" in patch:
+        vdir = str(patch["wiki_vault_dir"] or "").strip()
+        if len(vdir) > 300:
+            raise ValueError("wiki_vault_dir path is too long")
+        out_doc["wiki_vault_dir"] = vdir
     out_doc["worker"] = merged_worker
     out_doc["memory_jev"] = merged_jev
 

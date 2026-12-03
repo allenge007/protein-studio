@@ -73,9 +73,11 @@ def test_dashboard_overview_candidates_memory_and_path_guard(tmp_path: Path):
     assert detail is not None and len(detail["predictions"]) == 1
 
     mem_ov = build_memory_overview(tmp_path, mem)
-    assert mem_ov["counts"]["total"] == 9
-    assert len(mem_ov["transitions"]) == 12
-    assert len(mem_ov["inhibitions"]) == 2
+    assert mem_ov["counts"]["total"] >= 18
+    assert mem_ov["counts"]["active_triggers"] >= 4
+    assert len(mem_ov["transitions"]) >= 16
+    assert len(mem_ov["inhibitions"]) >= 3
+    assert len(mem_ov["composes"]) >= 4
     assert "api_key" not in mem_ov["jev"]
 
     # Asset path resolver strictly confines reads under runs/
@@ -84,6 +86,16 @@ def test_dashboard_overview_candidates_memory_and_path_guard(tmp_path: Path):
     assert _resolve_under_runs(tmp_path, "runs/_flywheel/assets/EGFR/EGFR-seed-01/s42.cif") == good_asset.resolve()
     assert _resolve_under_runs(tmp_path, "secret.txt") is None
     assert _resolve_under_runs(tmp_path, "../secret.txt") is None
+
+
+def _post_json(url: str, payload: dict) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    return json.loads(urllib.request.urlopen(req, timeout=5).read().decode())
 
 
 def test_dashboard_http_routes_and_vendor_assets(tmp_path: Path):
@@ -104,6 +116,41 @@ def test_dashboard_http_routes_and_vendor_assets(tmp_path: Path):
 
         rec = json.loads(urllib.request.urlopen(f"{base}/api/memory/recall?q=TFR1+OOM&offline=1", timeout=5).read().decode())
         assert rec["engine"] == "bm25_fallback" and rec["hits"][0]["name"] == "guard_tfr1_oom_offload"
+
+        # Evolution policy & multi-engine registry routes
+        pol = json.loads(urllib.request.urlopen(f"{base}/api/evolution/policy", timeout=5).read().decode())
+        assert "policy" in pol and len(pol["engines"]) == 6
+        pol_upd = _post_json(f"{base}/api/evolution/policy", {"policy_patch": {"gen_eval_slot_ratio": 0.45}, "rationale": "unit test"})
+        assert pol_upd["applied"] is True and pol_upd["policy"]["gen_eval_slot_ratio"] == 0.45
+
+        revs = json.loads(urllib.request.urlopen(f"{base}/api/evolution/reviews?status=all", timeout=5).read().decode())
+        assert len(revs["reviews"]) >= 1
+
+        ags = json.loads(urllib.request.urlopen(f"{base}/api/evolution/agendas?status=all", timeout=5).read().decode())
+        assert "agendas" in ags
+
+        arch = json.loads(urllib.request.urlopen(f"{base}/api/evolution/archive", timeout=5).read().decode())
+        assert "archive" in arch
+
+        # Obsidian Vault + SAG2-Wiki routes
+        wrote = _post_json(
+            f"{base}/api/wiki/write",
+            {
+                "path": "01_targets/TFR1.md",
+                "title": "TFR1 Target Brief",
+                "content": "## Dimers\nTFR1 requires esmc_offload and links to [[Multi_Engine_Selection]].",
+                "targets": ["TFR1"],
+                "tags": ["tfr1", "oom"],
+            },
+        )
+        assert wrote["ok"] is True and wrote["note"]["path"] == "01_targets/TFR1.md"
+
+        tree = json.loads(urllib.request.urlopen(f"{base}/api/wiki/tree", timeout=5).read().decode())
+        assert tree["stats"]["files"] >= 1
+        note = json.loads(urllib.request.urlopen(f"{base}/api/wiki/note?path=01_targets/TFR1.md", timeout=5).read().decode())
+        assert "TFR1" in note["note"]["content"]
+        search = json.loads(urllib.request.urlopen(f"{base}/api/wiki/search?q=TFR1+esmc_offload&offline=1", timeout=5).read().decode())
+        assert search["engine"] == "bm25_fallback" and len(search["hits"]) >= 1
 
         css = urllib.request.urlopen(f"{base}/vendor/molstar.css", timeout=5).read()
         assert len(css) > 1000

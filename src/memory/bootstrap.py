@@ -106,11 +106,12 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
     )
     created += 1
 
-    # 4. Core Scientific Principles & Recipes (Plain Concepts with rich when_to_read blurbs)
+    # 4. Core Scientific Principles & Recipes (Plain Concepts with rich when_to_read blurbs + Obsidian kb_path links)
     store.upsert_concept(
         "recipe_rfd4_partial_diffusion",
         kind="recipe",
         role="plain",
+        kb_path="04_models_and_recipes/RFD4_Partial_Diffusion.md",
         when_to_read="当 IL7RA、GLP1R、TNFR1、EGFR 等高分赛道逼近天花板、需要突破局部序列极限时阅读",
         content=(
             "主轨精修配方：始终取上一轮最优骨架经 ESMFold2 重折叠后的真实复合物 CIF，以极小步长 t=0.03/0.05 "
@@ -124,6 +125,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         "recipe_local_cdr_evolve",
         kind="recipe",
         role="plain",
+        kb_path="04_models_and_recipes/Local_CDR_Evolve.md",
         when_to_read="当 VHH 粗骨架主体接触正确但局部界面 PAE 偏高（0.35 <= ipsae_min < 0.65）且已有量化 PAE 时阅读",
         content=(
             "辅轨精修配方：自动锁定 FR、全部 Cys 及强锚点（重原子距 <4.0A 且 PAE <5.0A 且 pLDDT>=85），"
@@ -137,6 +139,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         "principle_noise_band_5seed",
         kind="principle",
         role="plain",
+        kb_path="03_experiments/Evaluation_and_Noise_Band.md",
         when_to_read="判断两个候选优劣、决定 Arm 是否收敛停臂或验证 RSI A/B 是否有真实提升时阅读",
         content=(
             "跨卡/跨目录复现噪声带基线为 0.008 ipSAE_min。任何版本晋级或停止判据阈值均不得低于 0.008；"
@@ -149,6 +152,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         "principle_failure_signatures",
         kind="failure_sig",
         role="plain",
+        kb_path="03_experiments/Failure_Signatures_Playbook.md",
         when_to_read="分析 0 分/低分候选诊断分布（NO_CONTACT / CLASH_LOW_CONF / UNFOLDED_DOMAIN / INTERFACE_SLIP / SEED_SPIKE）时阅读",
         content=(
             "五类故障应对：NO_CONTACT（换表位或骨架尺寸）；CLASH_LOW_CONF（立即换骨架，不做序列微调）；"
@@ -160,7 +164,170 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
     )
     created += 4
 
-    # 5. Seed Horon co-reading transition links so [YOU MAY ALSO NEED] works from day 1
+    # 5. Neuro-Symbolic RSI Policy Circuits (Sensor -> Trigger effectors driving adaptive strategy)
+    store.upsert_concept(
+        "sensor_eval_backlog",
+        kind="principle",
+        role="sensor",
+        lifespan="turn",
+        is_active=0,
+        when_to_read="当 ESMFold2 官方裁判排队数显著高于生成排队数（eval_backlog_high）时点亮",
+        content="检测到官方评价队列积压过重，应暂缓新增生成批次并优先清空评价槽位。",
+        tags=["rsi", "scheduler", "ratio"],
+    )
+    store.upsert_sensor_hook(
+        "sensor_eval_backlog",
+        event_type="rsi_tick",
+        match_pattern=r"eval_backlog_high",
+    )
+    store.upsert_concept(
+        "trigger_rebalance_eval_priority",
+        kind="recipe",
+        role="trigger",
+        activation_type="AND",
+        when_to_read="评价队列积压时自动温和下调生成占槽比例（可随时在 Review 队列回滚）",
+        content="动态下调 gen_eval_slot_ratio (-0.10，下限 0.20)，优先派发 ESMFold2 官方裁判清空未评积压。",
+        tags=["rsi", "trigger", "scheduler"],
+    )
+    store.upsert_policy_trigger(
+        "trigger_rebalance_eval_priority",
+        action_type="ADJUST_GEN_EVAL_RATIO",
+        action_payload={"delta_gen_ratio": -0.10, "min_ratio": 0.20, "max_ratio": 0.70},
+        cooldown_hours=1.0,
+        requires_approval=False,
+    )
+    store.add_compose_member("trigger_rebalance_eval_priority", "sensor_eval_backlog", order_index=1)
+
+    store.upsert_concept(
+        "sensor_gen_starvation",
+        kind="principle",
+        role="sensor",
+        lifespan="turn",
+        is_active=0,
+        when_to_read="当官方评价队列接近见底且存在活跃生成臂（gen_starvation）时点亮",
+        content="检测到待评候选不足、评价端即将饥饿，应提升生成槽位配比补充新骨架/序列。",
+        tags=["rsi", "scheduler", "ratio"],
+    )
+    store.upsert_sensor_hook(
+        "sensor_gen_starvation",
+        event_type="rsi_tick",
+        match_pattern=r"gen_starvation",
+    )
+    store.upsert_concept(
+        "trigger_rebalance_gen_priority",
+        kind="recipe",
+        role="trigger",
+        activation_type="AND",
+        when_to_read="生成侧补给不足时自动温和提高生成占槽比例",
+        content="动态提高 gen_eval_slot_ratio (+0.10，上限 0.70)，加速 RFD4/BindCraft2/PPIFlow 产出新候选。",
+        tags=["rsi", "trigger", "scheduler"],
+    )
+    store.upsert_policy_trigger(
+        "trigger_rebalance_gen_priority",
+        action_type="ADJUST_GEN_EVAL_RATIO",
+        action_payload={"delta_gen_ratio": 0.10, "min_ratio": 0.20, "max_ratio": 0.70},
+        cooldown_hours=1.0,
+        requires_approval=False,
+    )
+    store.add_compose_member("trigger_rebalance_gen_priority", "sensor_gen_starvation", order_index=1)
+
+    store.upsert_concept(
+        "sensor_target_ceiling_hit",
+        kind="principle",
+        role="sensor",
+        lifespan="session",
+        is_active=0,
+        when_to_read="当某靶点主力精修臂连续 2 轮进入 0.008 噪声带停滞（CONVERGED/CEILING）时点亮",
+        content="当前生成/精修引擎在该靶点已逼近局部天花板，应考虑切换备选生成模型或探索新骨架族。",
+        tags=["rsi", "stagnation", "engine_switch"],
+    )
+    store.upsert_sensor_hook(
+        "sensor_target_ceiling_hit",
+        event_type="arm_stagnant",
+        match_pattern=r"CONVERGED|CEILING",
+    )
+    store.upsert_concept(
+        "sensor_alt_engine_active",
+        kind="principle",
+        role="sensor",
+        lifespan="session",
+        is_active=0,
+        when_to_read="当系统已经为当前停滞靶点开启了 BindCraft2 或 PPIFlow 替代引擎试验臂时点亮（抑制重复提案）",
+        content="替代生成引擎试验臂已在运行，暂缓再次触发模型切换议程。",
+        tags=["rsi", "engine_switch"],
+    )
+    store.upsert_sensor_hook(
+        "sensor_alt_engine_active",
+        event_type="tool_call",
+        tool="open_or_update_arm",
+        match_pattern=r"BINDCRAFT2_DESIGN|PPIFLOW_GEN",
+    )
+    store.upsert_concept(
+        "trigger_alt_engine_research",
+        kind="recipe",
+        role="trigger",
+        activation_type="AND",
+        kb_path="04_models_and_recipes/Multi_Engine_Selection.md",
+        when_to_read="某靶点 RFD4/CDR 撞天花板且尚未尝试 BindCraft2/PPIFlow 时激发替代模型试验议程",
+        content=(
+            "靶点精修进入噪声带天花板：建议先用 SAG2-Wiki 检索该靶点历史复盘与模型画像，"
+            "必要时补充文献调研，并开启 BindCraft2 或 PPIFlow 替代引擎对照试验臂，结论沉淀回 Obsidian Vault。"
+        ),
+        tags=["boot", "rsi", "trigger", "bindcraft2", "ppiflow"],
+    )
+    store.upsert_policy_trigger(
+        "trigger_alt_engine_research",
+        action_type="PROPOSE_ENGINE_SWITCH",
+        action_payload={
+            "candidate_engines": ["BINDCRAFT2_DESIGN", "PPIFLOW_GEN", "BREADTH_DE_NOVO"],
+            "priority": 2.0,
+            "summary": "主力精修臂撞天花板：建议检索 Wiki 并开启 BindCraft2 / PPIFlow 替代模型试验臂",
+        },
+        cooldown_hours=6.0,
+        requires_approval=True,
+    )
+    store.add_compose_member("trigger_alt_engine_research", "sensor_target_ceiling_hit", order_index=1)
+    store.add_inhibition("trigger_alt_engine_research", "sensor_alt_engine_active")
+
+    store.upsert_concept(
+        "sensor_failure_burst_no_contact",
+        kind="failure_sig",
+        role="sensor",
+        lifespan="turn",
+        is_active=0,
+        when_to_read="当近期批次出现密集 NO_CONTACT 或 INTERFACE_SLIP 失败签名时点亮",
+        content="检测到表位失联/界面漂移暴发，局部序列精修无效，需要重新评估表位热点与骨架拓扑。",
+        tags=["rsi", "failure_sig", "epitope"],
+    )
+    store.upsert_sensor_hook(
+        "sensor_failure_burst_no_contact",
+        event_type="failure_burst",
+        match_pattern=r"NO_CONTACT|INTERFACE_SLIP",
+    )
+    store.upsert_concept(
+        "trigger_epitope_literature_survey",
+        kind="principle",
+        role="trigger",
+        activation_type="AND",
+        kb_path="03_experiments/Failure_Signatures_Playbook.md",
+        when_to_read="表位接触失败暴发时唤醒 Pi 开展靶点文献调研与表位重选",
+        content="出现密集 NO_CONTACT / INTERFACE_SLIP：建议暂停序列微调，查阅靶点结构文献并更新 Vault 表位档案后换新热点探索。",
+        tags=["rsi", "trigger", "literature", "epitope"],
+    )
+    store.upsert_policy_trigger(
+        "trigger_epitope_literature_survey",
+        action_type="WAKE_RESEARCH_SURVEY",
+        action_payload={
+            "priority": 2.2,
+            "summary": "检测到密集 NO_CONTACT/INTERFACE_SLIP：唤醒文献调研与表位热点重选，并更新 Vault 靶点档案",
+        },
+        cooldown_hours=6.0,
+        requires_approval=True,
+    )
+    store.add_compose_member("trigger_epitope_literature_survey", "sensor_failure_burst_no_contact", order_index=1)
+    created += 9
+
+    # 6. Seed Horon co-reading transition links so [YOU MAY ALSO NEED] works from day 1
     for a, b, w in [
         ("recipe_rfd4_partial_diffusion", "principle_noise_band_5seed", 2.0),
         ("recipe_local_cdr_evolve", "recipe_rfd4_partial_diffusion", 2.5),
@@ -168,6 +335,8 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         ("guard_tfr1_oom_offload", "principle_failure_signatures", 1.5),
         ("guard_no_blind_proxy_drop", "recipe_rfd4_partial_diffusion", 2.0),
         ("principle_failure_signatures", "recipe_local_cdr_evolve", 1.5),
+        ("trigger_alt_engine_research", "recipe_rfd4_partial_diffusion", 2.0),
+        ("trigger_epitope_literature_survey", "principle_failure_signatures", 2.0),
     ]:
         store.add_transition(a, b, weight=w)
         store.add_transition(b, a, weight=w)

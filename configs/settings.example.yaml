@@ -6,6 +6,8 @@ compute_hub_url: "http://127.0.0.1:8771"
 # Optional local path to compute-hub auth token (never exposed by the dashboard API)
 compute_hub_token_file: ""
 project_id: "protein_design"
+# Optional custom local Obsidian Vault path (empty defaults to Git-ignored runs/vault/)
+wiki_vault_dir: ""
 
 worker:
   max_concurrent: 4

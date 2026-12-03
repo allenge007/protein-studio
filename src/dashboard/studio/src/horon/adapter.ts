@@ -1,6 +1,6 @@
 import type { MemoryConcept, MemoryOverview, RecallHit } from "../api";
 
-export type Role = "plain" | "sensor" | "logic" | "guard";
+export type Role = "plain" | "sensor" | "logic" | "guard" | "trigger";
 export type Lifespan = "turn" | "session" | "permanent";
 export type ActivationType = "CHAIN" | "AND" | "OR";
 
@@ -16,6 +16,7 @@ export function stateLabel(role: Role, isActive?: number): string {
   const lit = Boolean(isActive);
   if (role === "guard") return lit ? "已放行" : "守卫拦截中";
   if (role === "sensor") return lit ? "已点亮" : "监听待命";
+  if (role === "trigger") return lit ? "已激发" : "策略反射待命";
   return lit ? "已点亮" : "未点亮";
 }
 
@@ -89,6 +90,8 @@ export interface HoronConceptDetail {
   kind: string;
   target_id?: string | null;
   content: string | null;
+  kb_path?: string;
+  pending_approval?: number;
   role: Role;
   is_active: number;
   when_to_read: string | null;
@@ -101,6 +104,7 @@ export interface HoronConceptDetail {
   recallScore?: number;
   sensor_hooks: HoronSensorHookDetail[];
   tool_guards: HoronToolGuardDetail[];
+  policy_trigger?: MemoryConcept["policy_trigger"];
   inhibitions: HoronInhibitionDetail[];
   inhibiting: HoronInhibitionDetail[];
   suggested_next: HoronTransitionSuggestion[];
@@ -131,7 +135,7 @@ export interface HoronNeighborhoodData {
 }
 
 function toRole(raw?: string): Role {
-  if (raw === "sensor" || raw === "guard" || raw === "logic") return raw;
+  if (raw === "sensor" || raw === "guard" || raw === "logic" || raw === "trigger") return raw;
   return "plain";
 }
 
@@ -185,6 +189,18 @@ export function buildHoronGraph(
       relation_id: relSeq++,
       status: sensorLit ? "active" : "inactive",
       kind: "inhibition",
+    });
+  }
+
+  for (const cmp of mem.composes ?? []) {
+    bump(cmp.sensor_concept_id);
+    bump(cmp.target_concept_id);
+    links.push({
+      source: cmp.sensor_concept_id,
+      target: cmp.target_concept_id,
+      relation_id: relSeq++,
+      status: "directed",
+      kind: "directed",
     });
   }
 
@@ -302,6 +318,8 @@ export function buildConceptDetail(
     kind: c.kind,
     target_id: c.target_id,
     content: c.content || null,
+    kb_path: c.kb_path || undefined,
+    pending_approval: c.pending_approval ?? 0,
     role: toRole(c.role),
     is_active: isLitNode(c, recallMap),
     when_to_read: c.when_to_read || null,
@@ -314,6 +332,7 @@ export function buildConceptDetail(
     recallScore: recallMap.get(c.id)?.score,
     sensor_hooks,
     tool_guards,
+    policy_trigger: c.policy_trigger,
     inhibitions,
     inhibiting,
     suggested_next,

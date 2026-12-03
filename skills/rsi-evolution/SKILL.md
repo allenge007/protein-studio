@@ -1,33 +1,30 @@
 ---
 name: rsi-evolution
-description: Multi-metric Recursive Self-Improvement (RSI) SOP — L3a 0-token online calibration, Horon executable memory & guardrail distillation (with SAG2-JEV recall), and L3b sandboxed git-worktree Pareto A/B evolution.
+description: Frontier multi-level Recursive Self-Improvement (E0-E3) SOP — Horon neuro-symbolic reflex circuits (Sensor -> Logic -> Guard/Trigger), Human Review Commit & Rollback, Obsidian SAG2-Wiki knowledge distillation, dynamic multi-engine & gen:eval policy adaptation, and DGM-style L3b sandboxed evolution archive.
 ---
 
-# Recursive Self-Improvement (RSI) & Horon Memory Protocol
+# Recursive Self-Improvement (RSI) · Horon Circuits · Obsidian SAG2-Wiki Protocol
 
-This system achieves self-improvement **without heavy production tracing (no Langfuse)** by combining deterministic multi-metric ledgers (`flywheel.sqlite`), Horon executable memory (`memory.sqlite` + SAG2-JEV recall), and sandboxed A/B verification.
+This system achieves genuine self-evolution **without heavy trace pipelines (no Langfuse)** and **without vector databases (no embeddings)** by uniting four orthogonal evolution layers under human Review Commit supervision:
 
-## Layer 3a: 0-Token Online Self-Optimization (`rsi_online_step`)
+## 4-Layer Self-Evolution Architecture (E0–E3)
 
-Runs automatically on a cadence inside `src/worker/` (and via MCP `rsi_online_step`):
-1. **Empirical VRAM Self-Calibration**: After `>= 3` observed `peak_vram_mb` samples per target, update `calibrated_vram_gb = ceil((max_peak_gb + 1.5) * 2) / 2`.
-2. **MAP-Elites UCB1 Allocation**: Allocate 20% baseline exploration + 80% UCB1 weighted by `Δ(floor / ctrl_ipsae) / gpu_hours`, with a diversity guard when any single cluster holds `> 40%` of good designs.
-3. **Convergence Retirement**: Auto-mark refinement arms `CONVERGED` after 2 rounds with `delta_floor <= 0.008`.
-4. **ACE Memory Evidence Feedback**: Update `help_count` / `evidence_json` on concepts linked to productive arms and auto-retire (`status='retired'`) recipes that yield zero gain across repeated rounds.
+| Layer | Mechanism | Evolvable Objects | Governance |
+| :--- | :--- | :--- | :--- |
+| **E0 · Reflex & Guards** | Horon `Sensor → Logic (AND/OR/Inhibit) → Guard / Trigger` (`< 20 ms`) | Engineering safety guards + physiological RSI triggers (`eval_backlog`, `gen_starvation`, `ceiling_hit`, `failure_burst`) | High-leverage `guard` / `trigger` staged as `pre_approval` in Review Commit |
+| **E1 · Adaptive Policy (0-Token)** | `rsi_online_step` + `strategy_policy` + `EngineRegistry` | `gen_eval_slot_ratio`, `explore_share`, multi-engine UCB weights (`RFD4` / `LocalCDR` / `BindCraft2` / `PPIFlow` / `PointPolish`), empirical VRAM & `0.008` noise-band stopping | Bounded online tweaks auto-apply with `post_commit` reversible snapshots; major shifts stage for `pre_approval` |
+| **E2 · Cognitive Research & Model Trials** | Horon `research_agendas` wake Pi → `wiki_query` (SAG2-Wiki) + literature survey → `wiki_write` → new generator arms | Target epitope hypotheses, generator model selection (`BindCraft2` / `PPIFlow` / new recipes), Obsidian Vault dossiers | All candidates judged solely by locked `ESMFold2 + G0–G3`; reports archived in Obsidian Vault (`runs/vault/`) |
+| **E3 · Structural Evolution Archive (DGM)** | `rsi_sandbox_eval` (`git worktree`) + `evolution_archive` | Generator adapters, scheduler logic, `configs/engines.yaml`, `skills/*.md`, Horon circuit templates | Immutable Referee Guard → Gate A (`pytest`) → Gate B (Pareto A/B) → **Pending Review Commit** (human approves merge or rejects/rolls back) |
 
-## Horon Executable Memory Discipline (`memory_recall` / `memory_read` / `memory_upsert`)
+## Human-in-the-Loop Review Commit Discipline (`evolution_review`)
 
-- **Incremental Delta Only (No Full Rewrites)**: Never overwrite a giant summary file. Add or patch individual concise Concept nodes (`< 500` chars) with:
-  - A sharp 1-sentence `when_to_read` blurb (used by SAG2 **JEV Decisions API** for situational recall).
-  - Quantitative `evidence_json` (e.g., `{"delta_ipsae": 0.024, "target": "GLP1R", "gpu_hours": 1.2}`).
-- **Compile Repeated Failures into Guards**: If a mistake costs GPU or breaks invariants more than once, promote it from `role='plain'` to `role='guard'` with a `tool_guards` regex (`action='block'` or `'warn'`) + optional `sensor_hooks` / `inhibitions` so Pi's `tool_call` hook prevents recurrence automatically.
-- **Co-Reading Graph**: Pass related concept names together to `memory_read` when intentionally inspecting a bundle so `concept_transitions` builds clean `[YOU MAY ALSO NEED]` links.
+- **Inspect queue**: `evolution_review(action="list_reviews")` or CLI `python -m src.cli review list` or Protein Studio → **Horon → 待审与提交**.
+- **Low-risk (`post_commit`)**: Applied immediately with a pre-mutation baseline snapshot; human can **Approve & Commit** (clear snapshot) or **Rollback** atomically.
+- **High-leverage (`pre_approval`)**: New/modified `guard` or `trigger` neurons, major `strategy_policy` shifts, and verified L3b patches remain staged until the human clicks **Approve & Commit** (or runs `review approve <id>`).
 
-## Layer 3b: Sandboxed Offline Code/Recipe Evolution (`rsi_sandbox_eval`)
+## Dual-Brain Memory Discipline (Horon + Obsidian SAG2-Wiki)
 
-Trigger only on sustained structural degradation (`gpu_useful_ratio < 0.50`, OOM rate `> 15%`, disk hard hold, or explicit experiment) with 24h cooldown:
-1. Propose a minimal patch to `src/worker/`, `src/rsi/`, `src/science/generators/`, or `configs/engines.yaml`.
-2. **Immutable Referee Check**: Reject any patch touching `esmfold2_runner.py`, `metrics.py`, or `submit_gate.py`.
-3. **Gate A (`pytest`)**: All targeted unit tests must pass inside an isolated `git worktree`.
-4. **Gate B (Pareto A/B)**: Small-batch benchmark must strictly improve at least one metric (`ipsae_min`, `gpu_useful_ratio`, `tokens_per_eval`, or `wall_sec`) with zero regression on the others.
-5. **Commit or Rollback**: Keep only verified improvements; always destroy temporary worktree and record a Horon `principle` (on pass) or `failure_sig` (on fail).
+- **Obsidian Vault (`wiki_query` / `wiki_write`)**: Store long-form literature reviews (`02_literature/`), target dossiers (`01_targets/`), experiment analyses (`03_experiments/`), model profiles (`04_models_and_recipes/`), and RSI proposals (`05_rsi_proposals/`) using standard YAML frontmatter and `[[wikilinks]]`.
+  - Retrieval uses **SAG2-Wiki** (zero embeddings: FTS5 BM25 implicit hypergraph + explicit `[[wikilinks]]` traversal + JEV multi-hop scoring, with offline BM25 fallback).
+  - Prefer `section` append updates over full rewrites to preserve human Obsidian annotations.
+- **Horon (`memory_recall` / `memory_read` / `memory_upsert`)**: Store crisp `< 500` char falsifiable rules, `when_to_read` blurbs, executable `Sensor/Guard/Trigger` circuits, and `kb_path` pointers linking back to the long-form Obsidian note.

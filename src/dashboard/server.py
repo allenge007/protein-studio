@@ -18,7 +18,24 @@ from src.core import (
     save_local_settings,
 )
 from src.memory import MemoryStore, load_jev_config, recall_sag2
-from src.rsi import evaluate_offline_rsi_triggers
+from src.rsi import (
+    apply_or_stage_policy_shift,
+    evaluate_offline_rsi_triggers,
+    list_archive,
+    load_strategy_policy,
+    resolve_review_approve,
+    resolve_review_rollback,
+)
+from src.wiki import (
+    WikiIndex,
+    ensure_vault_initialized,
+    list_vault_notes,
+    read_vault_note,
+    resolve_wiki_index_db,
+    search_sag_wiki,
+    write_or_append_note,
+)
+from src.worker.engine_registry import compute_engine_scorecards
 
 _LITE_HTML = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Protein Design vNext · Lite</title>
@@ -253,12 +270,28 @@ def build_memory_overview(project_root: Path, mem: MemoryStore) -> dict[str, Any
                 """
             ).fetchall()
         ]
+        composes = [
+            dict(r)
+            for r in db.execute(
+                """
+                SELECT cm.member_concept_id AS sensor_concept_id, cs.name AS sensor_name,
+                       cm.parent_concept_id AS target_concept_id, ct.name AS target_name, cm.order_index
+                FROM compose_members cm
+                JOIN concepts cs ON cs.id = cm.member_concept_id
+                JOIN concepts ct ON ct.id = cm.parent_concept_id
+                ORDER BY cm.parent_concept_id ASC, cm.order_index ASC
+                """
+            ).fetchall()
+        ]
     jcfg = load_jev_config(project_root)
     return {
         **ov,
         "concepts": concepts,
         "transitions": transitions,
         "inhibitions": inhibitions,
+        "composes": composes,
+        "reviews": mem.list_reviews(status="pending", limit=60),
+        "agendas": mem.list_agendas(status="OPEN", limit=40),
         "jev": {
             "enabled": jcfg.enabled,
             "base_url": jcfg.base_url,
@@ -417,6 +450,63 @@ def create_dashboard_server(
                 tag = (qs.get("tag") or [None])[0]
                 jcfg = load_jev_config(project_root)
                 return self._json(recall_sag2(mem, q, tag=tag, offline=offline, jev_cfg=jcfg))
+            if path == "/api/evolution/reviews":
+                st = (qs.get("status") or ["pending"])[0]
+                return self._json({"reviews": mem.list_reviews(status=st, limit=100)})
+            if path == "/api/evolution/agendas":
+                st = (qs.get("status") or ["OPEN"])[0]
+                return self._json({"agendas": mem.list_agendas(status=st, limit=80)})
+            if path == "/api/evolution/policy":
+                return self._json({
+                    "policy": load_strategy_policy(store),
+                    "engines": compute_engine_scorecards(store),
+                })
+            if path == "/api/evolution/archive":
+                st = (qs.get("status") or [None])[0]
+                return self._json({"archive": list_archive(store, status=st, limit=60)})
+            if path == "/api/wiki/tree":
+                vdir = ensure_vault_initialized(project_root)
+                idx = WikiIndex(resolve_wiki_index_db(project_root))
+                sync = idx.sync(vdir)
+                folder = (qs.get("folder") or [None])[0]
+                return self._json({
+                    "vault_dir": str(vdir),
+                    "sync": sync,
+                    "stats": idx.stats(),
+                    "notes": list_vault_notes(vdir, folder=folder),
+                })
+            if path == "/api/wiki/note":
+                vdir = ensure_vault_initialized(project_root)
+                rel = (qs.get("path") or ["index.md"])[0]
+                try:
+                    note = read_vault_note(vdir, rel)
+                    idx = WikiIndex(resolve_wiki_index_db(project_root))
+                    idx.sync(vdir)
+                    return self._json({"note": note, "links": idx.get_links(note["path"])})
+                except (FileNotFoundError, ValueError) as exc:
+                    return self._json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+            if path == "/api/wiki/search":
+                vdir = ensure_vault_initialized(project_root)
+                q = (qs.get("q") or [""])[0]
+                offline = (qs.get("offline") or ["0"])[0] in {"1", "true", "yes"}
+                hops = min(3, max(1, int((qs.get("hops") or ["2"])[0])))
+                limit = min(20, max(1, int((qs.get("limit") or ["8"])[0])))
+                target_id = (qs.get("target") or [None])[0]
+                note_type = (qs.get("type") or [None])[0]
+                jcfg = load_jev_config(project_root)
+                return self._json(
+                    search_sag_wiki(
+                        vdir,
+                        resolve_wiki_index_db(project_root),
+                        q,
+                        target_id=target_id.upper() if target_id else None,
+                        note_type=note_type,
+                        max_hops=hops,
+                        limit=limit,
+                        offline=offline,
+                        jev_cfg=jcfg,
+                    )
+                )
             if path == "/lite":
                 return self._send(HTTPStatus.OK, _LITE_HTML.encode("utf-8"), "text/html; charset=utf-8")
 
@@ -450,20 +540,76 @@ def create_dashboard_server(
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
-            if parsed.path != "/api/settings":
-                return self._json({"error": f"Not found: {parsed.path}"}, status=HTTPStatus.NOT_FOUND)
+            path = parsed.path
+            allowed_post = {
+                "/api/settings",
+                "/api/evolution/reviews/approve",
+                "/api/evolution/reviews/rollback",
+                "/api/evolution/policy",
+                "/api/evolution/agendas/update",
+                "/api/wiki/write",
+            }
+            if path not in allowed_post:
+                return self._json({"error": f"Not found: {path}"}, status=HTTPStatus.NOT_FOUND)
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 return self._json({"error": "Invalid Content-Length"}, status=HTTPStatus.BAD_REQUEST)
-            if length <= 0 or length > 8192:
-                return self._json({"error": "Payload must be 1..8192 bytes"}, status=HTTPStatus.BAD_REQUEST)
+            max_bytes = 65536 if path == "/api/wiki/write" else 16384
+            if length <= 0 or length > max_bytes:
+                return self._json({"error": f"Payload must be 1..{max_bytes} bytes"}, status=HTTPStatus.BAD_REQUEST)
             try:
                 raw = self.rfile.read(length)
                 payload = json.loads(raw.decode("utf-8"))
-                saved = save_local_settings(project_root, payload)
-                return self._json(saved, status=HTTPStatus.OK)
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                if path == "/api/settings":
+                    return self._json(save_local_settings(project_root, payload), status=HTTPStatus.OK)
+
+                store = FlywheelStore(fw_root / "flywheel.sqlite")
+                mem = MemoryStore(fw_root / "memory.sqlite")
+                if path == "/api/evolution/reviews/approve":
+                    res = resolve_review_approve(
+                        project_root,
+                        store,
+                        mem,
+                        snapshot_id=int(payload["snapshot_id"]) if payload.get("snapshot_id") is not None else None,
+                        approve_all=bool(payload.get("approve_all", False)),
+                        git_commit_l3b=bool(payload.get("git_commit", False)),
+                    )
+                    return self._json(res, status=HTTPStatus.OK)
+                if path == "/api/evolution/reviews/rollback":
+                    res = resolve_review_rollback(store, mem, int(payload["snapshot_id"]))
+                    return self._json(res, status=HTTPStatus.OK)
+                if path == "/api/evolution/policy":
+                    res = apply_or_stage_policy_shift(
+                        store,
+                        dict(payload.get("policy_patch") or payload),
+                        memory_store=mem,
+                        rationale=str(payload.get("rationale") or "Manual policy update from Studio UI"),
+                        require_approval=payload.get("require_approval"),
+                    )
+                    return self._json(res, status=HTTPStatus.OK)
+                if path == "/api/evolution/agendas/update":
+                    updated = mem.update_agenda(
+                        str(payload["agenda_id"]),
+                        status=payload.get("status"),
+                        wiki_ref=payload.get("wiki_ref"),
+                    )
+                    return self._json({"ok": updated is not None, "agenda": updated}, status=HTTPStatus.OK)
+                if path == "/api/wiki/write":
+                    vdir = ensure_vault_initialized(project_root)
+                    note = write_or_append_note(
+                        vdir,
+                        str(payload["path"]),
+                        title=payload.get("title"),
+                        content=str(payload.get("content") or ""),
+                        frontmatter=payload.get("frontmatter") if isinstance(payload.get("frontmatter"), dict) else None,
+                        section=payload.get("section"),
+                        append=bool(payload.get("append", False)),
+                        log_entry=payload.get("log_entry"),
+                    )
+                    sync = WikiIndex(resolve_wiki_index_db(project_root)).sync(vdir)
+                    return self._json({"ok": True, "note": note, "sync": sync}, status=HTTPStatus.OK)
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError, KeyError) as exc:
                 return self._json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 
     return ThreadingHTTPServer((host, int(port)), Handler)

@@ -10,6 +10,7 @@ const DEFAULTS = {
   jev_enabled: true,
   jev_base_url: "",
   jev_model: "typesafe/jev-preview",
+  wiki_vault_dir: "",
 };
 
 export function SettingsModal({
@@ -32,6 +33,7 @@ export function SettingsModal({
   const [jevEnabled, setJevEnabled] = useState(DEFAULTS.jev_enabled);
   const [jevBaseUrl, setJevBaseUrl] = useState(DEFAULTS.jev_base_url);
   const [jevModel, setJevModel] = useState(DEFAULTS.jev_model);
+  const [wikiVaultDir, setWikiVaultDir] = useState(DEFAULTS.wiki_vault_dir);
 
   useEffect(() => {
     if (!open) return;
@@ -47,6 +49,7 @@ export function SettingsModal({
         setJevEnabled(Boolean(s.jev_enabled));
         setJevBaseUrl(s.jev_base_url || DEFAULTS.jev_base_url);
         setJevModel(s.jev_model || DEFAULTS.jev_model);
+        setWikiVaultDir(s.wiki_vault_dir || DEFAULTS.wiki_vault_dir);
         setHasEnvFile(Boolean(s.has_env_file));
       })
       .catch((e) => {
@@ -67,6 +70,7 @@ export function SettingsModal({
     setJevEnabled(DEFAULTS.jev_enabled);
     setJevBaseUrl(DEFAULTS.jev_base_url);
     setJevModel(DEFAULTS.jev_model);
+    setWikiVaultDir(DEFAULTS.wiki_vault_dir);
     setError("");
   };
 
@@ -82,6 +86,7 @@ export function SettingsModal({
         jev_enabled: jevEnabled,
         jev_base_url: jevBaseUrl.trim(),
         jev_model: jevModel.trim(),
+        wiki_vault_dir: wikiVaultDir.trim(),
       });
       onSaved(saved);
       onClose();
@@ -188,6 +193,17 @@ export function SettingsModal({
                 />
               </label>
             </div>
+
+            <label className="studio-settings-field">
+              <span>Obsidian 科研知识库目录（可选，留空默认 runs/vault）</span>
+              <input
+                type="text"
+                className="mono"
+                value={wikiVaultDir}
+                onChange={(e) => setWikiVaultDir(e.target.value)}
+                placeholder="runs/vault"
+              />
+            </label>
           </section>
 
           <p className="studio-settings-note">

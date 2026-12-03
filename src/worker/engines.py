@@ -900,7 +900,133 @@ class DualEngineWorkGenerator:
 
         target_id = str(arm["target_id"])
         target = store.query_all("SELECT * FROM targets WHERE target_id=?", (target_id,))[0]
-        mode = str(arm["engine_mode"])
+        mode = str(arm["engine_mode"]).upper()
+
+        if mode == "BREADTH_DE_NOVO":
+            return {
+                "kind": "RFD4_DENOVO_GEN",
+                "environment": "env_rfd4",
+                "requested_vram_gb": float(recipe.get("rfd4_vram_gb", 6.0)),
+                "n_preds": int(recipe.get("count", 4)),
+                "molecule_type": str(target["molecule_type"]),
+                "epitope_id": str(arm.get("epitope_id") or "E1"),
+                "hotspots": list(recipe.get("hotspots") or []),
+                "count": int(recipe.get("count", 4)),
+                "mpnn_count": int(recipe.get("mpnn_count", 9)),
+                "temperature": float(recipe.get("temperature", 0.15)),
+                "seed": int(recipe.get("seed", 42)) + round_idx * 100,
+                "max_esmfold_candidates": int(recipe.get("max_esmfold_candidates", 9)),
+            }
+
+        if mode in {"BINDCRAFT2_DESIGN", "BINDCRAFT2"}:
+            return {
+                "kind": "BINDCRAFT2_GEN",
+                "environment": "env_bindcraft2",
+                "requested_vram_gb": float(recipe.get("vram_gb", 14.0)),
+                "n_preds": int(recipe.get("count", 4)),
+                "molecule_type": str(target["molecule_type"]),
+                "epitope_id": str(arm.get("epitope_id") or "E1"),
+                "hotspots": list(recipe.get("hotspots") or []),
+                "count": int(recipe.get("count", 4)),
+                "seed": int(recipe.get("seed", 42)) + round_idx * 100,
+                "max_esmfold_candidates": int(recipe.get("max_esmfold_candidates", 8)),
+            }
+
+        if mode in {"PPIFLOW_GEN", "PPIFLOW"}:
+            return {
+                "kind": "PPIFLOW_GEN",
+                "environment": "env_ppiflow",
+                "requested_vram_gb": float(recipe.get("vram_gb", 12.0)),
+                "n_preds": int(recipe.get("count", 4)),
+                "molecule_type": str(target["molecule_type"]),
+                "epitope_id": str(arm.get("epitope_id") or "E1"),
+                "hotspots": list(recipe.get("hotspots") or []),
+                "count": int(recipe.get("count", 4)),
+                "mpnn_count": int(recipe.get("mpnn_count", 6)),
+                "seed": int(recipe.get("seed", 42)) + round_idx * 100,
+                "max_esmfold_candidates": int(recipe.get("max_esmfold_candidates", 6)),
+            }
+
+        if mode == "POINT_POLISH":
+            from src.science.generators.point_polish import SUBSTITUTIONS
+
+            top = store.top_candidates(target_id, limit=15)
+            min_polish = float(recipe.get("min_ipsae", 0.50))
+            picked = None
+            for c in top:
+                sc = float(c["ipsae_worst"] if c.get("ipsae_worst") is not None else (c.get("ipsae_mean") or 0.0))
+                if sc >= min_polish and c.get("sequence"):
+                    picked = (c, sc)
+                    break
+            if picked is None:
+                return None
+            parent_c, p_ipsae = picked
+            p_cid = str(parent_c["candidate_id"])
+            p_seq = str(parent_c["sequence"]).strip().upper()
+            existing = {
+                r["sequence"]
+                for r in store.query_all("SELECT sequence FROM candidates WHERE target_id=?", (target_id,))
+            }
+            max_variants = int(recipe.get("n_variants", 4))
+            # Pick conservative interior positions avoiding Cys and VHH FR1/FR4 edges
+            lo = 26 if str(target["molecule_type"]).upper() == "VHH" else 3
+            hi = max(lo + 1, len(p_seq) - (14 if str(target["molecule_type"]).upper() == "VHH" else 3))
+            cand_specs = []
+            step = max(1, (hi - lo) // max(1, max_variants * 2))
+            idx_cursor = lo + (round_idx * 3) % max(1, hi - lo)
+            for k in range(hi - lo):
+                pos = lo + ((idx_cursor - lo + k * step) % (hi - lo))
+                wt = p_seq[pos]
+                if wt == "C":
+                    continue
+                for alt in SUBSTITUTIONS.get(wt, ()):
+                    if alt == "C" or alt == wt:
+                        continue
+                    mut_seq = p_seq[:pos] + alt + p_seq[pos + 1 :]
+                    if mut_seq in existing:
+                        continue
+                    ok_t0, reasons = run_t0_checks(
+                        mut_seq,
+                        molecule_type=str(target["molecule_type"]),
+                        len_min=int(target["len_min"]),
+                        len_max=int(target["len_max"]),
+                    )
+                    cid = f"{arm['arm_id']}-r{round_idx + 1}-p{pos + 1}{alt}"
+                    store.record_candidate(
+                        cid,
+                        target_id=target_id,
+                        arm_id=str(arm["arm_id"]),
+                        parent_backbone_id=p_cid,
+                        parent_cid=p_cid,
+                        sequence=mut_seq,
+                        generation_round=round_idx + 1,
+                        t0_pass=ok_t0,
+                        rejection_reasons=reasons,
+                        retention_tier="AUDIT_ONLY",
+                    )
+                    existing.add(mut_seq)
+                    if ok_t0:
+                        cand_specs.append({
+                            "candidate_id": cid,
+                            "sequence": mut_seq,
+                            "parent_backbone_id": p_cid,
+                            "parent_cid": p_cid,
+                            "mutations": [f"{wt}{pos + 1}{alt}"],
+                        })
+                    break
+                if len(cand_specs) >= max_variants:
+                    break
+            if not cand_specs:
+                return None
+            return {
+                "kind": "ESMFOLD2_SCORE",
+                "environment": "env_esmfold2_full",
+                "requested_vram_gb": float(target["calibrated_vram_gb"] or 18.0),
+                "n_preds": len(cand_specs),
+                "parent_records": [{"candidate_id": p_cid, "sequence": p_seq, "ipsae_min": p_ipsae}],
+                "candidates": cand_specs,
+                "seeds": [42],
+            }
 
         if mode == "PARTIAL_DIFFUSION":
             parent_cif = self._resolve_asset(recipe.get("parent_cif"))

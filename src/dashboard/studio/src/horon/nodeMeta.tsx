@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Radio, Shield, Sparkles } from "lucide-react";
+import { Activity, BookOpen, Radio, Shield, Sparkles, Zap } from "lucide-react";
 import type { Role } from "./adapter";
 
 export type NodeTone = "guard" | "sensor" | "recipe" | "principle" | "diag";
@@ -6,6 +6,7 @@ export type NodeTone = "guard" | "sensor" | "recipe" | "principle" | "diag";
 export function resolveNodeTone(role?: Role, kind?: string): NodeTone {
   if (role === "guard") return "guard";
   if (role === "sensor") return "sensor";
+  if (role === "trigger") return "recipe";
   if (kind === "recipe") return "recipe";
   if (kind === "failure_sig") return "diag";
   return "principle";
@@ -14,6 +15,7 @@ export function resolveNodeTone(role?: Role, kind?: string): NodeTone {
 export function resolveNodeRoleLabel(role?: Role, kind?: string): string {
   if (role === "guard") return "工具守卫";
   if (role === "sensor") return "传感器";
+  if (role === "trigger") return "策略触发器";
   if (kind === "recipe") return "精修配方";
   if (kind === "failure_sig") return "故障诊断";
   if (kind === "principle") return "科研原则";
@@ -29,6 +31,7 @@ export function NodeRoleIcon({
   kind?: string;
   size?: number;
 }) {
+  if (role === "trigger") return <Zap size={size} />;
   const tone = resolveNodeTone(role, kind);
   if (tone === "guard") return <Shield size={size} />;
   if (tone === "sensor") return <Radio size={size} />;
