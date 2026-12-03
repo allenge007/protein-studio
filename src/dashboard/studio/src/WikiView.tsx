@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { isValidElement, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   ArrowLeftRight,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   FilePlus2,
   FileText,
+  Folder,
   FolderOpen,
   Link2,
+  ListTree,
   Search,
   Sparkles,
+  X,
   Zap,
 } from "lucide-react";
 import { Button, Empty, Modal, Panel, Tag, useToast } from "./ui";
@@ -17,6 +24,7 @@ import {
   useApiResource,
   type WikiNoteResponse,
   type WikiSearchResult,
+  type WikiTreeNote,
   type WikiTreeResponse,
 } from "./api";
 
@@ -28,7 +36,6 @@ const WIKI_QUICK_QUERIES = [
 ];
 
 const FOLDER_LABELS: Record<string, string> = {
-  "": "根目录",
   "01_targets": "01 · 靶点科研档案",
   "02_literature": "02 · 文献与前沿调研",
   "03_experiments": "03 · 实验分析与复盘",
@@ -37,68 +44,237 @@ const FOLDER_LABELS: Record<string, string> = {
   _templates: "_templates · 笔记模板",
 };
 
-function renderMarkdownWithWikilinks(
-  content: string,
-  onNavigateLink: (target: string) => void,
-) {
-  const lines = content.replace(/^---\s*\n[\s\S]*?\n---\s*\n?/, "").split("\n");
-  const renderInline = (line: string, keyPrefix: string) => {
-    const parts: React.ReactNode[] = [];
-    const re = /\[\[([^\[\]|#]+)(?:#[^\[\]|]+)?(?:\|([^\[\]]+))?\]\]|`([^`]+)`|\*\*([^*]+)\*\*/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    let idx = 0;
-    while ((m = re.exec(line)) !== null) {
-      if (m.index > last) parts.push(line.slice(last, m.index));
-      if (m[1]) {
-        const tgt = m[1].trim();
-        const label = (m[2] || tgt).trim();
-        parts.push(
-          <button
-            key={`${keyPrefix}-wl-${idx++}`}
-            type="button"
-            className="wiki-inline-link"
-            onClick={() => onNavigateLink(tgt)}
-          >
-            {label}
-          </button>,
+export interface TocHeading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+interface FolderTreeNode {
+  kind: "folder";
+  name: string;
+  path: string;
+  label: string;
+  children: VaultTreeNode[];
+  noteCount: number;
+}
+
+interface FileTreeNode {
+  kind: "file";
+  name: string;
+  path: string;
+  note: WikiTreeNote;
+}
+
+type VaultTreeNode = FolderTreeNode | FileTreeNode;
+
+function stripFrontmatter(raw: string): string {
+  return raw.replace(/^---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n)?/, "");
+}
+
+function slugifyHeading(text: string): string {
+  const clean = text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return clean || "section";
+}
+
+function makeHeadingIdAllocator() {
+  const counts = new Map<string, number>();
+  return (text: string): string => {
+    const base = slugifyHeading(text);
+    const n = counts.get(base) ?? 0;
+    counts.set(base, n + 1);
+    return n === 0 ? `wiki-h-${base}` : `wiki-h-${base}-${n}`;
+  };
+}
+
+function plainTextFromNode(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainTextFromNode).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return plainTextFromNode(node.props.children);
+  }
+  return "";
+}
+
+/**
+ * Converts Obsidian [[target|label]] and table-escaped [[target\|label]] into
+ * standard Markdown links with a `wikilink:` URI scheme while skipping fenced
+ * code blocks and inline code spans.
+ */
+export function preprocessObsidianWikilinks(rawMarkdown: string): string {
+  const body = stripFrontmatter(rawMarkdown);
+  const lines = body.split("\n");
+  let inFence = false;
+  let fenceChar = "";
+
+  const replaceInline = (line: string): string => {
+    // Split around inline code spans (`...`) so code examples remain untouched
+    const segments = line.split(/(`[^`]*`)/g);
+    return segments
+      .map((seg, idx) => {
+        if (idx % 2 === 1) return seg;
+        return seg.replace(
+          /\[\[([^\[\]|#\\]+)(?:#[^\[\]|\\]+)?(?:\\?\|([^\[\]]+))?\]\]/g,
+          (_match, rawTarget: string, rawLabel?: string) => {
+            const target = rawTarget.trim();
+            const fallbackLabel = target.split("/").pop() || target;
+            const label = (rawLabel || fallbackLabel).trim().replace(/\]/g, "\\]");
+            return `[${label}](wikilink:${encodeURIComponent(target)})`;
+          },
         );
-      } else if (m[3]) {
-        parts.push(
-          <code key={`${keyPrefix}-cd-${idx++}`} className="wiki-inline-code">
-            {m[3]}
-          </code>,
-        );
-      } else if (m[4]) {
-        parts.push(<strong key={`${keyPrefix}-b-${idx++}`}>{renderInline(m[4], `${keyPrefix}-bi-${idx}`)}</strong>);
-      }
-      last = m.index + m[0].length;
-    }
-    if (last < line.length) parts.push(line.slice(last));
-    return parts;
+      })
+      .join("");
   };
 
-  return (
-    <div className="wiki-md-body">
-      {lines.map((line, i) => {
-        const t = line.trim();
-        if (!t) return <div key={i} style={{ height: 8 }} />;
-        if (t.startsWith("### ")) return <h4 key={i}>{renderInline(t.slice(4), `h3-${i}`)}</h4>;
-        if (t.startsWith("## ")) return <h3 key={i}>{renderInline(t.slice(3), `h2-${i}`)}</h3>;
-        if (t.startsWith("# ")) return <h2 key={i}>{renderInline(t.slice(2), `h1-${i}`)}</h2>;
-        if (t.startsWith("> ")) return <blockquote key={i}>{renderInline(t.slice(2), `bq-${i}`)}</blockquote>;
-        if (t.startsWith("- ") || t.startsWith("* ")) {
-          return (
-            <div key={i} className="wiki-md-li">
-              <span className="wiki-md-bullet">•</span>
-              <span>{renderInline(t.slice(2), `li-${i}`)}</span>
-            </div>
-          );
+  return lines
+    .map((line) => {
+      const fenceMatch = line.match(/^\s*(```+|~~~+)/);
+      if (fenceMatch) {
+        const marker = fenceMatch[1][0];
+        if (!inFence) {
+          inFence = true;
+          fenceChar = marker;
+        } else if (marker === fenceChar) {
+          inFence = false;
+          fenceChar = "";
         }
-        return <p key={i}>{renderInline(line, `p-${i}`)}</p>;
-      })}
-    </div>
-  );
+        return line;
+      }
+      if (inFence) return line;
+      return replaceInline(line);
+    })
+    .join("\n");
+}
+
+function stripInlineMd(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .trim();
+}
+
+export function extractTocHeadings(processedMarkdown: string): TocHeading[] {
+  const out: TocHeading[] = [];
+  const nextId = makeHeadingIdAllocator();
+  let inFence = false;
+
+  for (const line of processedMarkdown.split("\n")) {
+    if (/^\s*(```+|~~~+)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(/^(#{1,4})\s+(.+?)\s*#*\s*$/);
+    if (!m) continue;
+    const level = m[1].length;
+    const text = stripInlineMd(m[2]);
+    if (!text) continue;
+    out.push({ id: nextId(text), level, text });
+  }
+  return out;
+}
+
+function buildVaultTree(notes: WikiTreeNote[]): VaultTreeNode[] {
+  interface MutableFolder {
+    name: string;
+    path: string;
+    folders: Map<string, MutableFolder>;
+    files: FileTreeNode[];
+  }
+
+  const root: MutableFolder = { name: "", path: "", folders: new Map(), files: [] };
+
+  for (const note of notes) {
+    const parts = note.path.split("/").filter(Boolean);
+    if (parts.length === 0) continue;
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      const fPath = parts.slice(0, i + 1).join("/");
+      let child = cur.folders.get(seg);
+      if (!child) {
+        child = { name: seg, path: fPath, folders: new Map(), files: [] };
+        cur.folders.set(seg, child);
+      }
+      cur = child;
+    }
+    cur.files.push({
+      kind: "file",
+      name: parts[parts.length - 1],
+      path: note.path,
+      note,
+    });
+  }
+
+  const sortFolderRank = (name: string) => {
+    if (name.startsWith("_")) return `zzz_${name}`;
+    return name;
+  };
+
+  const finalize = (folder: MutableFolder): { nodes: VaultTreeNode[]; count: number } => {
+    const folderNodes: FolderTreeNode[] = [...folder.folders.values()]
+      .sort((a, b) => sortFolderRank(a.name).localeCompare(sortFolderRank(b.name)))
+      .map((sub) => {
+        const res = finalize(sub);
+        return {
+          kind: "folder",
+          name: sub.name,
+          path: sub.path,
+          label: FOLDER_LABELS[sub.path] || FOLDER_LABELS[sub.name] || sub.name,
+          children: res.nodes,
+          noteCount: res.count,
+        };
+      });
+
+    const fileNodes = [...folder.files].sort((a, b) => {
+      if (a.path === "index.md") return -1;
+      if (b.path === "index.md") return 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const nodes: VaultTreeNode[] = folder.path === ""
+      ? [...fileNodes, ...folderNodes]
+      : [...folderNodes, ...fileNodes];
+    const count =
+      fileNodes.length + folderNodes.reduce((sum, f) => sum + f.noteCount, 0);
+    return { nodes, count };
+  };
+
+  return finalize(root).nodes;
+}
+
+function collectAllFolderPaths(nodes: VaultTreeNode[]): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    if (n.kind === "folder") {
+      out.push(n.path);
+      out.push(...collectAllFolderPaths(n.children));
+    }
+  }
+  return out;
+}
+
+function ancestorFolderPaths(filePath: string): string[] {
+  const parts = filePath.split("/").filter(Boolean);
+  const out: string[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    out.push(parts.slice(0, i).join("/"));
+  }
+  return out;
+}
+
+function wikiUrlTransform(url: string): string {
+  if (url.startsWith("wikilink:")) return url;
+  return defaultUrlTransform(url);
 }
 
 export function WikiView({
@@ -118,6 +294,12 @@ export function WikiView({
     epoch + localEpoch,
   );
   const [selectedPath, setSelectedPath] = useState<string>(initialPath || "index.md");
+  const [treeFilter, setTreeFilter] = useState("");
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(
+    () => new Set(["_templates"]),
+  );
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+
   const [query, setQuery] = useState("");
   const [maxHops, setMaxHops] = useState<number>(2);
   const [searching, setSearching] = useState(false);
@@ -136,22 +318,61 @@ export function WikiView({
     if (initialPath) setSelectedPath(initialPath);
   }, [initialPath]);
 
+  // Auto-expand ancestor folders when opening a note inside a collapsed branch
+  useEffect(() => {
+    const ancestors = ancestorFolderPaths(selectedPath);
+    if (ancestors.length === 0) return;
+    setCollapsedFolders((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const a of ancestors) {
+        if (next.delete(a)) changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setActiveHeadingId(null);
+  }, [selectedPath]);
+
   const { data: noteData, loading: noteLoading } = useApiResource<WikiNoteResponse>(
     selectedPath ? `/api/wiki/note?path=${encodeURIComponent(selectedPath)}` : null,
     0,
     epoch + localEpoch,
   );
 
-  const groupedNotes = useMemo(() => {
-    const groups = new Map<string, WikiTreeResponse["notes"]>();
-    for (const n of tree?.notes || []) {
-      const f = n.folder || "";
-      const list = groups.get(f) || [];
-      list.push(n);
-      groups.set(f, list);
+  const filteredNotes = useMemo(() => {
+    const all = tree?.notes || [];
+    const q = treeFilter.trim().toLowerCase();
+    if (!q) return all;
+    return all.filter(
+      (n) =>
+        n.path.toLowerCase().includes(q) ||
+        (n.title || "").toLowerCase().includes(q) ||
+        n.tags.some((t) => t.toLowerCase().includes(q)) ||
+        n.targets.some((t) => t.toLowerCase().includes(q)),
+    );
+  }, [tree, treeFilter]);
+
+  const vaultTree = useMemo(() => buildVaultTree(filteredNotes), [filteredNotes]);
+  const allFolderPaths = useMemo(() => collectAllFolderPaths(vaultTree), [vaultTree]);
+  const isAllCollapsed =
+    allFolderPaths.length > 0 && allFolderPaths.every((p) => collapsedFolders.has(p));
+
+  const toggleFolder = useCallback((folderPath: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderPath)) next.delete(folderPath);
+      else next.add(folderPath);
+      return next;
+    });
+  }, []);
+
+  const toggleExpandAll = useCallback(() => {
+    if (isAllCollapsed) {
+      setCollapsedFolders(new Set());
+    } else {
+      setCollapsedFolders(new Set(allFolderPaths));
     }
-    return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [tree]);
+  }, [isAllCollapsed, allFolderPaths]);
 
   const resolveAndOpen = useCallback(
     (target: string) => {
@@ -164,7 +385,9 @@ export function WikiView({
         return;
       }
       const byStem = (tree?.notes || []).find(
-        (n) => n.path.split("/").pop()?.replace(/\.md$/i, "").toLowerCase() === clean.split("/").pop()?.toLowerCase(),
+        (n) =>
+          n.path.split("/").pop()?.replace(/\.md$/i, "").toLowerCase() ===
+          clean.split("/").pop()?.toLowerCase(),
       );
       setSelectedPath(byStem ? byStem.path : `${clean}.md`);
     },
@@ -217,6 +440,74 @@ export function WikiView({
   const activeNote = noteData?.note;
   const activeLinks = noteData?.links;
 
+  const processedMarkdown = useMemo(
+    () => (activeNote ? preprocessObsidianWikilinks(activeNote.content) : ""),
+    [activeNote],
+  );
+  const tocHeadings = useMemo(() => extractTocHeadings(processedMarkdown), [processedMarkdown]);
+
+  const scrollToHeading = useCallback((id: string) => {
+    setActiveHeadingId(id);
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+
+  const renderTreeNodes = (nodes: VaultTreeNode[], depth = 0): ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === "folder") {
+        const isOpen = Boolean(treeFilter.trim()) || !collapsedFolders.has(node.path);
+        return (
+          <div key={node.path} className="wiki-tree-branch">
+            <button
+              type="button"
+              className="wiki-folder-btn"
+              style={{ paddingLeft: 6 + depth * 12 }}
+              aria-expanded={isOpen}
+              onClick={() => toggleFolder(node.path)}
+            >
+              <span className="wiki-folder-caret" aria-hidden="true">
+                {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              </span>
+              {isOpen ? (
+                <FolderOpen size={13} className="wiki-folder-ico is-open" />
+              ) : (
+                <Folder size={13} className="wiki-folder-ico" />
+              )}
+              <span className="wiki-folder-label">{node.label}</span>
+              <span className="wiki-folder-count mono">{node.noteCount}</span>
+            </button>
+            {isOpen && (
+              <div className="wiki-folder-children" style={{ marginLeft: 12 + depth * 12 }}>
+                {renderTreeNodes(node.children, depth + 1)}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      const n = node.note;
+      const active = selectedPath === n.path;
+      return (
+        <button
+          key={n.path}
+          type="button"
+          className={"wiki-tree-item" + (active ? " is-active" : "")}
+          style={{ paddingLeft: depth === 0 ? 10 : 8 }}
+          onClick={() => setSelectedPath(n.path)}
+          title={n.path}
+        >
+          <FileText size={13} className="wiki-file-ico" />
+          <span className="wiki-tree-name">{n.title || node.name}</span>
+          <small className="mono">{n.line_count}L</small>
+        </button>
+      );
+    });
+
+  // Allocate heading IDs deterministically in sync with extractTocHeadings
+  const allocHeadingId = makeHeadingIdAllocator();
+
   return (
     <div className="fw-page">
       <div className="page-heading">
@@ -224,7 +515,7 @@ export function WikiView({
           <div className="eyebrow">OBSIDIAN RESEARCH VAULT · EMBEDDING-FREE SAG2-WIKI</div>
           <h1>科研知识库（Obsidian Vault）</h1>
           <p>
-            纯 Markdown + YAML Frontmatter + <code>[[wikilinks]]</code> 双向图谱 · 零向量库 · BM25 隐式超图 + JEV 多跳检索
+            内置 GFM Markdown 引擎 + 递归目录树 + 文档大纲与 <code>[[wikilinks]]</code> 双向图谱 · 零向量库 · BM25 隐式超图 + JEV 多跳检索
           </p>
         </div>
         <div className="actions">
@@ -338,42 +629,58 @@ export function WikiView({
         )}
       </Panel>
 
-      {/* Main Split: Obsidian Tree (left) + Note Reader & Backlinks (right) */}
+      {/* 3-Pane Obsidian Workbench: File Tree | GFM Markdown Reader | Outline TOC & Graph Rail */}
       <div className="wiki-layout">
         <Panel
           className="wiki-sidebar-panel"
-          title="Vault 目录"
+          title="Vault 文件树"
           subtitle={
             tree?.vault_dir
-              ? `Obsidian Vault：${tree.vault_dir.split("/").slice(-2).join("/")}`
+              ? `Vault · ${tree.vault_dir.split("/").slice(-2).join("/")}`
               : "加载目录中…"
           }
+          action={
+            allFolderPaths.length > 0 && (
+              <button
+                type="button"
+                className="wiki-tree-toolbtn"
+                onClick={toggleExpandAll}
+                title={isAllCollapsed ? "展开全部文件夹" : "折叠全部文件夹"}
+              >
+                {isAllCollapsed ? "全部展开" : "全部折叠"}
+              </button>
+            )
+          }
         >
+          <div className="wiki-tree-filter">
+            <Search size={12} />
+            <input
+              type="text"
+              value={treeFilter}
+              onChange={(e) => setTreeFilter(e.target.value)}
+              placeholder="筛选目录、标题或标签…"
+              aria-label="筛选知识库目录"
+            />
+            {treeFilter && (
+              <button
+                type="button"
+                className="wiki-tree-filter-clear"
+                onClick={() => setTreeFilter("")}
+                aria-label="清除筛选"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
           {treeLoading && !tree ? (
             <Empty loading>正在同步 Obsidian 索引…</Empty>
+          ) : vaultTree.length === 0 ? (
+            <Empty>未找到匹配的笔记</Empty>
           ) : (
-            <div className="wiki-tree">
-              {groupedNotes.map(([folder, notes]) => (
-                <div key={folder || "_root"} className="wiki-folder-group">
-                  <div className="wiki-folder-title">
-                    <FolderOpen size={13} />
-                    <span>{FOLDER_LABELS[folder] || folder}</span>
-                  </div>
-                  {notes.map((n) => (
-                    <button
-                      key={n.path}
-                      type="button"
-                      className={"wiki-tree-item" + (selectedPath === n.path ? " is-active" : "")}
-                      onClick={() => setSelectedPath(n.path)}
-                    >
-                      <FileText size={13} />
-                      <span className="wiki-tree-name">{n.title || n.path}</span>
-                      <small className="mono">{n.line_count}L</small>
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
+            <nav className="wiki-tree" aria-label="Vault 文件树">
+              {renderTreeNodes(vaultTree, 0)}
+            </nav>
           )}
         </Panel>
 
@@ -401,7 +708,15 @@ export function WikiView({
               {(activeNote.tags.length > 0 || activeNote.horon_refs.length > 0) && (
                 <div className="wiki-meta-strip">
                   {activeNote.tags.map((t) => (
-                    <span key={t} className="mini-chip mono">#{t}</span>
+                    <button
+                      key={t}
+                      type="button"
+                      className="mini-chip mono wiki-tag-btn"
+                      onClick={() => setTreeFilter(t)}
+                      title={`按标签 #${t} 筛选左侧目录`}
+                    >
+                      #{t}
+                    </button>
                   ))}
                   {activeNote.horon_refs.map((hr) => (
                     <button
@@ -418,53 +733,156 @@ export function WikiView({
                 </div>
               )}
 
-              {renderMarkdownWithWikilinks(activeNote.content, resolveAndOpen)}
-
-              {activeLinks && (activeLinks.outgoing.length > 0 || activeLinks.backlinks.length > 0) && (
-                <div className="wiki-links-footer">
-                  {activeLinks.outgoing.length > 0 && (
-                    <div className="wiki-link-group">
-                      <span className="wiki-link-label">
-                        <Link2 size={12} /> 出链 ({activeLinks.outgoing.length})
-                      </span>
-                      <div className="wiki-link-chips">
-                        {activeLinks.outgoing.map((o) => (
+              <article className="wiki-md-body">
+                <ReactMarkdown
+                  remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
+                  urlTransform={wikiUrlTransform}
+                  components={{
+                    h1: ({ children }) => {
+                      const id = allocHeadingId(plainTextFromNode(children));
+                      return <h1 id={id}>{children}</h1>;
+                    },
+                    h2: ({ children }) => {
+                      const id = allocHeadingId(plainTextFromNode(children));
+                      return <h2 id={id}>{children}</h2>;
+                    },
+                    h3: ({ children }) => {
+                      const id = allocHeadingId(plainTextFromNode(children));
+                      return <h3 id={id}>{children}</h3>;
+                    },
+                    h4: ({ children }) => {
+                      const id = allocHeadingId(plainTextFromNode(children));
+                      return <h4 id={id}>{children}</h4>;
+                    },
+                    table: ({ children }) => (
+                      <div className="wiki-table-wrap">
+                        <table className="wiki-md-table">{children}</table>
+                      </div>
+                    ),
+                    a: ({ href, children }) => {
+                      if (href && href.startsWith("wikilink:")) {
+                        const target = decodeURIComponent(href.slice("wikilink:".length));
+                        return (
                           <button
-                            key={o.dst_target}
                             type="button"
                             className="wiki-inline-link"
-                            onClick={() => resolveAndOpen(o.dst_path || o.dst_target)}
+                            onClick={() => resolveAndOpen(target)}
+                            title={`跳转到 [[${target}]]`}
                           >
-                            {o.label || o.dst_target}
+                            {children}
                           </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {activeLinks.backlinks.length > 0 && (
-                    <div className="wiki-link-group">
-                      <span className="wiki-link-label">
-                        <ArrowLeftRight size={12} /> 反向链接 Backlinks ({activeLinks.backlinks.length})
-                      </span>
-                      <div className="wiki-link-chips">
-                        {activeLinks.backlinks.map((b) => (
-                          <button
-                            key={b.src_path}
-                            type="button"
-                            className="wiki-inline-link"
-                            onClick={() => setSelectedPath(b.src_path)}
-                          >
-                            {b.title || b.src_path}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                        );
+                      }
+                      return (
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="wiki-ext-link"
+                        >
+                          {children}
+                        </a>
+                      );
+                    },
+                    code: ({ className, children, ...rest }) => {
+                      const isBlock = Boolean(className?.startsWith("language-"));
+                      return (
+                        <code
+                          className={isBlock ? `${className} wiki-code-block` : "wiki-inline-code"}
+                          {...rest}
+                        >
+                          {children}
+                        </code>
+                      );
+                    },
+                  }}
+                >
+                  {processedMarkdown}
+                </ReactMarkdown>
+              </article>
             </>
           )}
         </Panel>
+
+        {/* Right Rail: Document Outline (TOC) + Graph Backlinks & Outgoing */}
+        <aside className="wiki-outline-rail" aria-label="文档大纲与双链图谱">
+          <div className="wiki-rail-card">
+            <div className="wiki-rail-head">
+              <ListTree size={13} />
+              <span>文档大纲</span>
+              <span className="wiki-rail-count mono">{tocHeadings.length}</span>
+            </div>
+            {tocHeadings.length === 0 ? (
+              <div className="wiki-rail-empty">当前文档无子标题</div>
+            ) : (
+              <nav className="wiki-toc-list" aria-label="章节大纲">
+                {tocHeadings.map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    className={
+                      `wiki-toc-item is-l${Math.min(4, h.level)}` +
+                      (activeHeadingId === h.id ? " is-active" : "")
+                    }
+                    onClick={() => scrollToHeading(h.id)}
+                  >
+                    {h.text}
+                  </button>
+                ))}
+              </nav>
+            )}
+          </div>
+
+          <div className="wiki-rail-card">
+            <div className="wiki-rail-head">
+              <ArrowLeftRight size={13} />
+              <span>反向链接 Backlinks</span>
+              <span className="wiki-rail-count mono">{activeLinks?.backlinks.length ?? 0}</span>
+            </div>
+            {!activeLinks?.backlinks.length ? (
+              <div className="wiki-rail-empty">暂无其他笔记引用本页</div>
+            ) : (
+              <div className="wiki-rail-links">
+                {activeLinks.backlinks.map((b) => (
+                  <button
+                    key={b.src_path}
+                    type="button"
+                    className="wiki-rail-link-btn"
+                    onClick={() => setSelectedPath(b.src_path)}
+                  >
+                    <FileText size={12} />
+                    <span>{b.title || b.src_path}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="wiki-rail-card">
+            <div className="wiki-rail-head">
+              <Link2 size={13} />
+              <span>出链 Outgoing</span>
+              <span className="wiki-rail-count mono">{activeLinks?.outgoing.length ?? 0}</span>
+            </div>
+            {!activeLinks?.outgoing.length ? (
+              <div className="wiki-rail-empty">本页暂无出链引用</div>
+            ) : (
+              <div className="wiki-rail-links">
+                {activeLinks.outgoing.map((o) => (
+                  <button
+                    key={o.dst_target}
+                    type="button"
+                    className="wiki-rail-link-btn"
+                    onClick={() => resolveAndOpen(o.dst_path || o.dst_target)}
+                  >
+                    <Link2 size={12} />
+                    <span>{o.label || o.dst_target}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
       </div>
 
       <Modal open={composeOpen} onClose={() => setComposeOpen(false)} title="新建或追加 Obsidian 笔记">
@@ -500,7 +918,7 @@ export function WikiView({
             </label>
           </div>
           <label className="studio-settings-field">
-            <span>Markdown 正文（支持 [[wikilinks]]）</span>
+            <span>Markdown 正文（支持 GFM 表格与 [[wikilinks]]）</span>
             <textarea
               rows={8}
               className="mono"

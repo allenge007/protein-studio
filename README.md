@@ -67,30 +67,30 @@
 
 ### 2. Horon 流体记忆星图、原位聚焦轨道与分级 Review Commit
 
-采用高分 HTML5 Canvas **流体星座（Living Constellation）**呈现全部 Horon 概念与神经回路：以紧凑几何星点区分角色（`●` 锚点/配方、`○` Sensor 传感器、`■` Guard 守卫、`◆` Trigger 策略触发器），辅以柔和呼吸光晕、带流光粒子的二次贝塞尔共读边、`→` 策略触发边与 `—|` 抑制断路端帽。点击任意星点即在**原位平滑展开焦点轨道**（左侧上游/同星座节点、右侧下游节点与**鼠尾草绿六边形 Obsidian `kb` 卫星**），并配套 **待审与提交（Review Commit & 1-Click Rollback）** 人工把关队列。
+采用高分 HTML5 Canvas **流体星座（Living Constellation）**呈现全部 Horon 概念与神经回路：缩略星图直接呈现人类可读的中文标题与摘要，以紧凑几何星点区分角色（`●` 锚点/配方、`○` Sensor 传感器、`■` Guard 守卫、`◆` Trigger 策略触发器），辅以柔和呼吸光晕、带流光粒子的二次贝塞尔共读边、`→` 策略触发边与 `—|` 抑制断路端帽。点击任意星点即在**原位平滑展开焦点轨道**（左侧上游/抑制传感器、右侧下游节点与 Obsidian `kb` 卫星），并配套带 **GitHub 风格红绿行级 LCS Unified Diff** 的 **待审与提交（Review Commit & 1-Click Rollback）** 人工把关队列。
 
 <div align="center">
   <img src="docs/assets/studio-horon-memory.png" alt="Protein Studio — Horon 流体记忆星图与神经反射回路" width="100%" />
   <br />
-  <sub><strong>Horon 记忆星图总览</strong>：18 个可执行神经概念自然聚簇为星座，支持自由拖拽、滚轮缩放、角色筛选与实时 SAG2-JEV 情境召回点亮。</sub>
+  <sub><strong>Horon 记忆星图总览</strong>：18 个可执行神经概念以中文标题与触发摘要自然聚簇为星座，支持自由拖拽、滚轮缩放、角色筛选与实时 SAG2-JEV 情境召回点亮。</sub>
 </div>
 
 <br />
 
 <div align="center">
-  <img src="docs/assets/studio-horon-orbit.png" alt="Protein Studio — Horon 原位聚焦轨道与 Obsidian kb 卫星" width="100%" />
+  <img src="docs/assets/studio-horon-orbit.png" alt="Protein Studio — Horon 原位聚焦轨道与概念详情抽屉" width="100%" />
   <br />
-  <sub><strong>原位焦点轨道（Focal Orbit）</strong>：点击 <code>#16 trigger_alt_engine_research</code> 原位聚焦，左弧展示上游触发传感器与抑制边（<code>—|</code>），右弧弹出可一键跳转的 Obsidian <code>kb</code> 六边形卫星，右侧同步展开策略触发器详情抽屉。</sub>
+  <sub><strong>原位焦点轨道（Focal Orbit）</strong>：聚焦 <code>#4 TFR1 防爆显存守卫</code>，左弧展示放行传感器 <code>#3 TFR1 卸载参数已确认</code> 与抑制边（<code>—|</code>），右弧连接下游诊断节点，右侧同步展开工具守卫与经验正文抽屉。</sub>
 </div>
 
 ### 3. 零向量库 Obsidian 科研知识库（SAG2-Wiki 多跳检索）
 
-内置 100% 兼容 **Obsidian** 的 Markdown + `[[wikilinks]]` 科研知识库（默认位于 Git 忽略的 `runs/vault/`，可在右上角设置绑定任意本地 Vault），完全**零 Embedding / 零向量库**：通过 SQLite FTS5 BM25 隐式超图 + Obsidian 双链反向链接 + JEV Decisions API 进行 1–3 跳证据链检索，断网无缝回退本地 BM25。
+内置 100% 兼容 **Obsidian** 的三栏科研知识库工作台（默认位于 Git 忽略的 `runs/vault/`，可在右上角设置绑定任意本地 Vault）：左侧为**递归可折叠文件树**（支持目录/标签即时筛选与模板折叠），中间内嵌 **`react-markdown` + `remark-gfm`** 渲染引擎（完整支持 GFM 表格、代码块与表内 `[[wikilinks]]` 跳转），右侧常驻**文档大纲（TOC）、反向链接与出链图谱**；全程**零 Embedding / 零向量库**，由 SQLite FTS5 BM25 隐式超图 + JEV Decisions API 驱动 1–3 跳证据链检索。
 
 <div align="center">
-  <img src="docs/assets/studio-wiki.png" alt="Protein Studio — 零向量库 Obsidian SAG2-Wiki 多跳检索" width="100%" />
+  <img src="docs/assets/studio-wiki.png" alt="Protein Studio — 零向量库 Obsidian SAG2-Wiki 三栏知识库工作台" width="100%" />
   <br />
-  <sub><strong>Obsidian SAG2-Wiki 科研知识库</strong>：实时调用 JEV 判别引擎检索靶点档案、失败诊断手册与多模型选择指南，并自动激活领域术语进行多跳展开。</sub>
+  <sub><strong>Obsidian SAG2-Wiki 三栏科研知识库</strong>：递归可折叠文件树 + 内嵌 GFM Markdown 表格与表内双链渲染 + 右侧文档大纲 / 反向链接 / 出链图谱，配合上方 1–3 跳无向量检索栏。</sub>
 </div>
 
 ### 4. E1–E3 自进化控制台与 6 引擎 `EngineRegistry`

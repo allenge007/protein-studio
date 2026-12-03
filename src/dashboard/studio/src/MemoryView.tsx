@@ -13,7 +13,9 @@ import { fmtTime } from "./domain";
 import {
   buildConceptDetail,
   buildHoronGraph,
+  deriveDisplayTitle,
 } from "./horon/adapter";
+import { UnifiedDiffView } from "./components/UnifiedDiffView";
 import {
   extractTargetOptions,
   filterGraph,
@@ -161,24 +163,38 @@ export function MemoryView({
     [mem, inspectedId, recallHits],
   );
 
+  const conceptTitleById = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const c of concepts) m.set(c.id, deriveDisplayTitle(c));
+    return m;
+  }, [concepts]);
+
+  const conceptIdByName = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const c of concepts) m.set(c.name, c.id);
+    return m;
+  }, [concepts]);
+
   const localMatches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    const results: { id: number; name: string; snippet: string; field: string }[] = [];
+    const results: { id: number; title: string; name: string; snippet: string; field: string }[] = [];
     for (const c of concepts) {
-      if (c.name.toLowerCase().includes(q)) {
-        results.push({ id: c.id, name: c.name, snippet: c.when_to_read, field: "名称" });
+      const title = deriveDisplayTitle(c);
+      if (title.toLowerCase().includes(q) || c.name.toLowerCase().includes(q)) {
+        results.push({ id: c.id, title, name: c.name, snippet: c.when_to_read, field: "名称" });
       } else if (c.tags.some((t) => t.toLowerCase().includes(q))) {
         results.push({
           id: c.id,
+          title,
           name: c.name,
           snippet: c.tags.map((t) => `#${t}`).join(" "),
           field: "标签",
         });
       } else if (c.when_to_read.toLowerCase().includes(q)) {
-        results.push({ id: c.id, name: c.name, snippet: c.when_to_read, field: "何时阅读" });
+        results.push({ id: c.id, title, name: c.name, snippet: c.when_to_read, field: "何时阅读" });
       } else if (c.content.toLowerCase().includes(q)) {
-        results.push({ id: c.id, name: c.name, snippet: c.content.slice(0, 96), field: "正文" });
+        results.push({ id: c.id, title, name: c.name, snippet: c.content.slice(0, 96), field: "正文" });
       }
     }
     return results.slice(0, 8);
@@ -448,10 +464,12 @@ export function MemoryView({
                             onClick={() => focusNodeOnConstellation(m.id)}
                           >
                             <div className="horon-dropdown-row">
-                              <span className="horon-dropdown-name mono">{m.name}</span>
+                              <span className="horon-dropdown-name">{m.title}</span>
                               <span className="horon-dropdown-tag">{m.field}</span>
                             </div>
-                            <span className="horon-dropdown-sub">{m.snippet}</span>
+                            <span className="horon-dropdown-sub">
+                              <span className="mono" style={{ opacity: 0.78 }}>{m.name}</span> · {m.snippet}
+                            </span>
                           </button>
                         ))
                       )}
@@ -550,8 +568,9 @@ export function MemoryView({
                 type="button"
                 className={`horon-recall-hit-btn ${inspectedId === h.id ? "active" : ""}`}
                 onClick={() => focusNodeOnConstellation(h.id)}
+                title={h.name}
               >
-                <span>{h.name}</span>
+                <span>{conceptTitleById.get(h.id) || h.name}</span>
                 <b>{h.score.toFixed(2)}</b>
               </button>
             ))}
@@ -599,9 +618,9 @@ export function MemoryView({
               <div className="horon-audit-card">
                 <div className="horon-audit-head">
                   <div>
-                    <h3>
-                      <GitCommitHorizontal size={15} style={{ verticalAlign: "-2px", marginRight: 6 }} />
-                      Horon Review &amp; Commit 人类监督队列 ({pendingReviews.length} 待审)
+                    <h3 style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <GitCommitHorizontal size={15} />
+                      <span>Horon Review &amp; Commit 人类监督队列 ({pendingReviews.length} 待审)</span>
                     </h3>
                     <span>
                       低风险记忆/温和策略变更自动生效并留基线快照（可一键 Rollback）；高杠杆 Guard / Trigger / L3b 补丁需人工 Approve 才激活
@@ -640,6 +659,15 @@ export function MemoryView({
                               <strong>{rv.title}</strong>
                             </div>
                             <div className="review-item-actions">
+                              {rv.entity_type === "concept" && conceptIdByName.has(rv.entity_key) && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => focusNodeOnConstellation(conceptIdByName.get(rv.entity_key)!)}
+                                >
+                                  <span>定位星图 ↗</span>
+                                </Button>
+                              )}
                               {rv.wiki_ref && onOpenWiki && (
                                 <Button variant="ghost" size="sm" onClick={() => onOpenWiki(rv.wiki_ref!)}>
                                   <BookOpen size={13} />
@@ -670,18 +698,7 @@ export function MemoryView({
                             </div>
                           </div>
                           {rv.rationale && <p className="review-rationale">{rv.rationale}</p>}
-                          <div className="review-diff-grid">
-                            <div className="review-diff-col">
-                              <div className="review-diff-label">变更前 (Baseline)</div>
-                              <pre className="mono">
-                                {rv.before ? JSON.stringify(rv.before, null, 2) : "(新建实体，回滚将删除)"}
-                              </pre>
-                            </div>
-                            <div className="review-diff-col">
-                              <div className="review-diff-label">变更后 (Proposed / Applied)</div>
-                              <pre className="mono">{JSON.stringify(rv.after, null, 2)}</pre>
-                            </div>
-                          </div>
+                          <UnifiedDiffView review={rv} />
                           <div className="review-foot mono">
                             <span>创建于 {fmtTime(rv.created_at)}</span>
                             {rv.resolved_at && <span>裁决于 {fmtTime(rv.resolved_at)}</span>}
@@ -720,7 +737,14 @@ export function MemoryView({
                           className="is-clickable"
                           onClick={() => focusNodeOnConstellation(c.id)}
                         >
-                          <td className="horon-audit-name">{c.name}</td>
+                          <td className="horon-audit-name">
+                            <div style={{ fontWeight: 600, color: "var(--foreground)" }}>
+                              {deriveDisplayTitle(c)}
+                            </div>
+                            <div className="mono" style={{ fontSize: 10.5, color: "var(--muted-foreground)" }}>
+                              {c.name}
+                            </div>
+                          </td>
                           <td className="is-nowrap">
                             <Tag status={c.role} />
                           </td>

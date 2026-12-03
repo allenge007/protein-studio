@@ -20,6 +20,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="仅在人类明确授权修改锁定评测裁判文件时点亮",
         content="人类显式批准修改评测裁判的一次性开关，默认保持关闭。",
         tags=["boot", "referee", "safety"],
+        evidence={"display_title": "人工解锁裁判开关"},
     )
     store.upsert_concept(
         "guard_eval_protocol_immutable",
@@ -32,7 +33,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "仅允许修改生成/精修配方（src/science/generators/、src/worker/、src/rsi/、configs/engines.yaml）。"
         ),
         tags=["boot", "referee", "rsi"],
-        evidence={"source": "evaluation_protocol.md"},
+        evidence={"display_title": "评测裁判不可篡改", "source": "evaluation_protocol.md"},
     )
     store.upsert_tool_guard(
         "guard_eval_protocol_immutable",
@@ -54,6 +55,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         content="已验证 TFR1 二聚体（1467 aa）具备 esmc_offload + triangle_early_release + lm_pair_offload 与 >=21.5G 显存。",
         target_id="TFR1",
         tags=["tfr1", "oom", "vram"],
+        evidence={"display_title": "TFR1 卸载参数已确认"},
     )
     store.upsert_sensor_hook(
         "sensor_tfr1_offload_confirmed",
@@ -73,7 +75,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "esmc_offload + triangle_early_release + lm_pair_offload，且申请显存 >= 21.5 GB；严禁截断链或删减二聚体掩盖 OOM。"
         ),
         tags=["boot", "tfr1", "oom", "vram"],
-        evidence={"observed_peak_gb": 20.0, "safe_request_gb": 21.5},
+        evidence={"display_title": "TFR1 防爆显存守卫", "observed_peak_gb": 20.0, "safe_request_gb": 21.5},
     )
     store.upsert_tool_guard(
         "guard_tfr1_oom_offload",
@@ -96,7 +98,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "新骨架必须 6–9 条 MPNN 成组评测，禁止用未校准代理分提前剪枝。"
         ),
         tags=["boot", "funnel", "mpnn"],
-        evidence={"observed_intra_backbone_spread": 0.16},
+        evidence={"display_title": "禁未校准代理分剪枝", "observed_intra_backbone_spread": 0.16},
     )
     store.upsert_tool_guard(
         "guard_no_blind_proxy_drop",
@@ -119,7 +121,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "Top 补跑 5-seed 看 floor 增益（预期 +0.02~+0.05）。"
         ),
         tags=["boot", "partial_diffusion", "rfd4", "refinement"],
-        evidence={"expected_delta_ipsae": 0.03, "t_steps": [0.03, 0.05]},
+        evidence={"display_title": "RFD4 局部微扰配方", "expected_delta_ipsae": 0.03, "t_steps": [0.03, 0.05]},
     )
     store.upsert_concept(
         "recipe_local_cdr_evolve",
@@ -133,7 +135,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "若单轮增益 <0.008 立即熔断切回 RFD4 Partial Diffusion。"
         ),
         tags=["local_cdr_evolve", "vhh", "refinement", "pae"],
-        evidence={"eligible_range": [0.35, 0.65], "early_stop_noise_band": 0.008},
+        evidence={"display_title": "PAE 引导 CDR 精修", "eligible_range": [0.35, 0.65], "early_stop_noise_band": 0.008},
     )
     store.upsert_concept(
         "principle_noise_band_5seed",
@@ -146,7 +148,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "内部冠军换代必须满足 5-seed (42..46) worst 与 mean 同步不退步，连续 2 轮 delta_floor <= 0.008 自动判 CONVERGED。"
         ),
         tags=["boot", "rsi", "statistics", "convergence"],
-        evidence={"noise_band": 0.008, "stagnant_limit": 2},
+        evidence={"display_title": "0.008 噪声带与 5-Seed", "noise_band": 0.008, "stagnant_limit": 2},
     )
     store.upsert_concept(
         "principle_failure_signatures",
@@ -160,7 +162,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "INTERFACE_SLIP（界面漂移重叠<20%，换表位或强约束）；SEED_SPIKE（多种子极差>0.15 或 worst<0.25，移出父本池）。"
         ),
         tags=["diagnostics", "failure_sig", "director"],
-        evidence={"signatures": ["NO_CONTACT", "CLASH_LOW_CONF", "UNFOLDED_DOMAIN", "INTERFACE_SLIP", "SEED_SPIKE"]},
+        evidence={"display_title": "五类失败诊断签名", "signatures": ["NO_CONTACT", "CLASH_LOW_CONF", "UNFOLDED_DOMAIN", "INTERFACE_SLIP", "SEED_SPIKE"]},
     )
     created += 4
 
@@ -174,6 +176,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="当 ESMFold2 官方裁判排队数显著高于生成排队数（eval_backlog_high）时点亮",
         content="检测到官方评价队列积压过重，应暂缓新增生成批次并优先清空评价槽位。",
         tags=["rsi", "scheduler", "ratio"],
+        evidence={"display_title": "裁判队列积压信号"},
     )
     store.upsert_sensor_hook(
         "sensor_eval_backlog",
@@ -188,6 +191,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="评价队列积压时自动温和下调生成占槽比例（可随时在 Review 队列回滚）",
         content="动态下调 gen_eval_slot_ratio (-0.10，下限 0.20)，优先派发 ESMFold2 官方裁判清空未评积压。",
         tags=["rsi", "trigger", "scheduler"],
+        evidence={"display_title": "积压自动降生成占比"},
     )
     store.upsert_policy_trigger(
         "trigger_rebalance_eval_priority",
@@ -207,6 +211,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="当官方评价队列接近见底且存在活跃生成臂（gen_starvation）时点亮",
         content="检测到待评候选不足、评价端即将饥饿，应提升生成槽位配比补充新骨架/序列。",
         tags=["rsi", "scheduler", "ratio"],
+        evidence={"display_title": "生成补给饥饿信号"},
     )
     store.upsert_sensor_hook(
         "sensor_gen_starvation",
@@ -221,6 +226,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="生成侧补给不足时自动温和提高生成占槽比例",
         content="动态提高 gen_eval_slot_ratio (+0.10，上限 0.70)，加速 RFD4/BindCraft2/PPIFlow 产出新候选。",
         tags=["rsi", "trigger", "scheduler"],
+        evidence={"display_title": "饥饿自动提生成占比"},
     )
     store.upsert_policy_trigger(
         "trigger_rebalance_gen_priority",
@@ -240,6 +246,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="当某靶点主力精修臂连续 2 轮进入 0.008 噪声带停滞（CONVERGED/CEILING）时点亮",
         content="当前生成/精修引擎在该靶点已逼近局部天花板，应考虑切换备选生成模型或探索新骨架族。",
         tags=["rsi", "stagnation", "engine_switch"],
+        evidence={"display_title": "靶点撞天花板停滞"},
     )
     store.upsert_sensor_hook(
         "sensor_target_ceiling_hit",
@@ -255,6 +262,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="当系统已经为当前停滞靶点开启了 BindCraft2 或 PPIFlow 替代引擎试验臂时点亮（抑制重复提案）",
         content="替代生成引擎试验臂已在运行，暂缓再次触发模型切换议程。",
         tags=["rsi", "engine_switch"],
+        evidence={"display_title": "替代引擎试验运行中"},
     )
     store.upsert_sensor_hook(
         "sensor_alt_engine_active",
@@ -274,6 +282,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
             "必要时补充文献调研，并开启 BindCraft2 或 PPIFlow 替代引擎对照试验臂，结论沉淀回 Obsidian Vault。"
         ),
         tags=["boot", "rsi", "trigger", "bindcraft2", "ppiflow"],
+        evidence={"display_title": "激发替代模型试验"},
     )
     store.upsert_policy_trigger(
         "trigger_alt_engine_research",
@@ -298,6 +307,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="当近期批次出现密集 NO_CONTACT 或 INTERFACE_SLIP 失败签名时点亮",
         content="检测到表位失联/界面漂移暴发，局部序列精修无效，需要重新评估表位热点与骨架拓扑。",
         tags=["rsi", "failure_sig", "epitope"],
+        evidence={"display_title": "表位失联暴发信号"},
     )
     store.upsert_sensor_hook(
         "sensor_failure_burst_no_contact",
@@ -313,6 +323,7 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         when_to_read="表位接触失败暴发时唤醒 Pi 开展靶点文献调研与表位重选",
         content="出现密集 NO_CONTACT / INTERFACE_SLIP：建议暂停序列微调，查阅靶点结构文献并更新 Vault 表位档案后换新热点探索。",
         tags=["rsi", "trigger", "literature", "epitope"],
+        evidence={"display_title": "唤醒表位文献调研"},
     )
     store.upsert_policy_trigger(
         "trigger_epitope_literature_survey",

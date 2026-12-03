@@ -153,8 +153,9 @@ export default function InspectorSidebar({
       />
       <div className="inspector-header">
         <div className="inspector-title-group">
-          <h2 className="inspector-title">{concept.name}</h2>
+          <h2 className="inspector-title">{concept.display_title || concept.name}</h2>
           <div className="inspector-meta">
+            <span className="mono" style={{ opacity: 0.85 }}>{concept.name}</span>
             <span className={`meta-role kind-${concept.role}`}>{ROLE_NAME[concept.role]}</span>
             <span>{KIND_NAME[concept.kind] ?? concept.kind}</span>
             {isCircuit && (
@@ -329,8 +330,9 @@ export default function InspectorSidebar({
                       type="button"
                       className="chip chip-link chip-chain"
                       onClick={() => onNavigate(inh.inhibitor_concept_id)}
+                      title={inh.inhibitor_name ?? undefined}
                     >
-                      {inh.inhibitor_name ?? `#${inh.inhibitor_concept_id}`}
+                      {inh.inhibitor_title || inh.inhibitor_name || `#${inh.inhibitor_concept_id}`}
                     </button>
                   ))}
                 </div>
@@ -346,8 +348,9 @@ export default function InspectorSidebar({
                       type="button"
                       className="chip chip-link chip-danger"
                       onClick={() => onNavigate(inh.target_concept_id)}
+                      title={inh.target_name ?? undefined}
                     >
-                      {inh.target_name ?? `#${inh.target_concept_id}`}
+                      {inh.target_title || inh.target_name || `#${inh.target_concept_id}`}
                     </button>
                   ))}
                 </div>
@@ -379,7 +382,7 @@ export default function InspectorSidebar({
                   title={`${s.when_to_read ? s.when_to_read + "\n" : ""}权重 ${s.weight.toFixed(2)}`}
                   onClick={() => onNavigate(s.concept_id)}
                 >
-                  <span className="suggestion-name">{s.concept_name}</span>
+                  <span className="suggestion-name">{s.display_title || s.concept_name}</span>
                   <span className="suggestion-bar" aria-hidden="true">
                     <span style={{ width: `${Math.max(10, (s.weight / maxWeight) * 100)}%` }} />
                   </span>

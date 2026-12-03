@@ -23,6 +23,8 @@ export function stateLabel(role: Role, isActive?: number): string {
 export interface HoronGraphNode {
   id: number;
   name: string;
+  display_title: string;
+  summary: string;
   kind: string;
   role: Role;
   is_active: number;
@@ -73,12 +75,15 @@ export interface HoronInhibitionDetail {
   target_concept_id: number;
   inhibitor_concept_id: number;
   inhibitor_name?: string | null;
+  inhibitor_title?: string | null;
   target_name?: string | null;
+  target_title?: string | null;
 }
 
 export interface HoronTransitionSuggestion {
   concept_id: number;
   concept_name: string;
+  display_title?: string;
   weight: number;
   when_to_read?: string | null;
   role?: Role;
@@ -88,6 +93,7 @@ export interface HoronTransitionSuggestion {
 export interface HoronConceptDetail {
   id: number;
   name: string;
+  display_title: string;
   kind: string;
   target_id?: string | null;
   content: string | null;
@@ -138,6 +144,29 @@ export interface HoronNeighborhoodData {
 function toRole(raw?: string): Role {
   if (raw === "sensor" || raw === "guard" || raw === "logic" || raw === "trigger") return raw;
   return "plain";
+}
+
+export function deriveDisplayTitle(c: Pick<MemoryConcept, "name" | "when_to_read" | "content" | "evidence">): string {
+  const evTitle = typeof c.evidence?.display_title === "string" ? c.evidence.display_title.trim() : "";
+  if (evTitle) return evTitle;
+  const bracket = String(c.content || "").match(/【([^】]{2,20})】/);
+  if (bracket?.[1]) return bracket[1].trim();
+  const wtr = String(c.when_to_read || "")
+    .replace(/^(?:仅在|当某靶点|当近期批次|当系统已经为当前停滞靶点|当官方|当|在|任何尝试|给)\s*/g, "")
+    .replace(/(?:时点亮|前必读|时阅读|前阅读).*$/g, "")
+    .trim();
+  if (wtr) {
+    const firstClause = wtr.split(/[，。；、（(]/)[0]?.trim() || wtr;
+    return firstClause.length > 14 ? `${firstClause.slice(0, 13)}…` : firstClause;
+  }
+  return c.name;
+}
+
+export function deriveShortSummary(c: Pick<MemoryConcept, "when_to_read" | "content">): string {
+  const raw = String(c.when_to_read || c.content || "").replace(/【[^】]+】/g, "").trim();
+  if (!raw) return "";
+  const clean = raw.replace(/\s+/g, " ");
+  return clean.length > 22 ? `${clean.slice(0, 21)}…` : clean;
 }
 
 function byteLength(text: string | null | undefined): number {
@@ -230,6 +259,8 @@ export function buildHoronGraph(
     return {
       id: c.id,
       name: c.name,
+      display_title: deriveDisplayTitle(c),
+      summary: deriveShortSummary(c),
       kind: c.kind,
       role: toRole(c.role),
       is_active: isLitNode(c, recallMap),
@@ -260,12 +291,16 @@ export function buildConceptDetail(
   const inhibitions: HoronInhibitionDetail[] = [];
   const inhibiting: HoronInhibitionDetail[] = [];
   for (const inh of mem.inhibitions ?? []) {
+    const srcC = byId.get(inh.sensor_concept_id);
+    const dstC = byId.get(inh.guard_concept_id);
     if (inh.guard_concept_id === c.id) {
       inhibitions.push({
         target_concept_id: inh.guard_concept_id,
         inhibitor_concept_id: inh.sensor_concept_id,
         inhibitor_name: inh.sensor_name,
+        inhibitor_title: srcC ? deriveDisplayTitle(srcC) : inh.sensor_name,
         target_name: inh.guard_name,
+        target_title: dstC ? deriveDisplayTitle(dstC) : inh.guard_name,
       });
     }
     if (inh.sensor_concept_id === c.id) {
@@ -273,7 +308,9 @@ export function buildConceptDetail(
         target_concept_id: inh.guard_concept_id,
         inhibitor_concept_id: inh.sensor_concept_id,
         inhibitor_name: inh.sensor_name,
+        inhibitor_title: srcC ? deriveDisplayTitle(srcC) : inh.sensor_name,
         target_name: inh.guard_name,
+        target_title: dstC ? deriveDisplayTitle(dstC) : inh.guard_name,
       });
     }
   }
@@ -283,6 +320,7 @@ export function buildConceptDetail(
     return {
       concept_id: s.id,
       concept_name: s.name,
+      display_title: target ? deriveDisplayTitle(target) : s.name,
       weight: s.weight,
       when_to_read: target?.when_to_read ?? null,
       role: target ? toRole(target.role) : "plain",
@@ -317,6 +355,7 @@ export function buildConceptDetail(
   return {
     id: c.id,
     name: c.name,
+    display_title: deriveDisplayTitle(c),
     kind: c.kind,
     target_id: c.target_id,
     content: c.content || null,

@@ -1231,19 +1231,33 @@ export default function GalaxyView({
           ctx.fillStyle = n.role === "sensor" ? ink : "#fff";
           ctx.fillText(`#${n.id}`, pos.x, pos.y);
 
-          // Crisp halo-stroked concept label beneath orb
+          // Crisp halo-stroked human-readable title + concise summary caption beneath orb
           const showLabel = !isFocused || inOrbit || hovered || focusBlend < 0.45;
           if (showLabel) {
-            const fontSize = Math.max(9.5, (isCenterFocal ? 12.2 : 11) / Math.sqrt(cam.k));
-            const rawLbl = n.recallScore != null ? `${n.name} (${n.recallScore.toFixed(2)})` : n.name;
-            const lbl = rawLbl.length > 24 ? `${rawLbl.slice(0, 23)}…` : rawLbl;
-            ctx.font = `${lit || isCenterFocal ? "600" : "500"} ${fontSize.toFixed(1)}px ${CANVAS_FONT}`;
+            const fontSize = Math.max(10, (isCenterFocal ? 12.8 : 11.4) / Math.sqrt(cam.k));
+            const titleBase = n.display_title || n.name;
+            const rawLbl = n.recallScore != null ? `${titleBase} (${n.recallScore.toFixed(2)})` : titleBase;
+            const lbl = rawLbl.length > 18 ? `${rawLbl.slice(0, 17)}…` : rawLbl;
+            ctx.font = `${lit || isCenterFocal ? "650" : "550"} ${fontSize.toFixed(1)}px ${CANVAS_FONT}`;
             ctx.textBaseline = "top";
-            ctx.lineWidth = 3.2 / cam.k;
+            ctx.lineWidth = 3.4 / cam.k;
             ctx.strokeStyle = halo;
             ctx.strokeText(lbl, pos.x, pos.y + r + 5 / cam.k);
             ctx.fillStyle = isCenterFocal ? (isDark ? "#f4b29c" : "#8e3f34") : ink;
             ctx.fillText(lbl, pos.x, pos.y + r + 5 / cam.k);
+
+            // Second line: concise readable summary for focused, orbital, hovered, or high-signal nodes
+            if (n.summary && (isCenterFocal || inOrbit || hovered || (lit && !isFocused && cam.k >= 0.72))) {
+              const subSize = Math.max(8.8, 9.6 / Math.sqrt(cam.k));
+              const subText = n.summary.length > 17 ? `${n.summary.slice(0, 16)}…` : n.summary;
+              ctx.font = `400 ${subSize.toFixed(1)}px ${CANVAS_FONT}`;
+              ctx.lineWidth = 2.8 / cam.k;
+              ctx.strokeStyle = halo;
+              const subY = pos.y + r + (5 + fontSize + 3.5) / cam.k;
+              ctx.strokeText(subText, pos.x, subY);
+              ctx.fillStyle = inkDim;
+              ctx.fillText(subText, pos.x, subY);
+            }
           }
 
           ctx.restore();
@@ -1385,8 +1399,8 @@ export default function GalaxyView({
         setTooltip({
           x: Math.min(rect.width - 290, Math.max(12, sx + 14)),
           y: Math.min(rect.height - 108, Math.max(12, sy + 14)),
-          title: `#${hit.id} ${hit.name}`,
-          meta: `${resolveNodeRoleLabel(hit.role, hit.kind)}${hit.target_id ? ` · ${hit.target_id}` : ""}${hit.recallScore != null ? ` · 召回 ${hit.recallScore.toFixed(2)}` : ""}`,
+          title: `${hit.display_title}`,
+          meta: `#${hit.id} · ${hit.name} · ${resolveNodeRoleLabel(hit.role, hit.kind)}${hit.target_id ? ` · ${hit.target_id}` : ""}${hit.recallScore != null ? ` · 召回 ${hit.recallScore.toFixed(2)}` : ""}`,
           body: hit.when_to_read || "点击原位聚焦并展开详情抽屉",
         });
       } else {
@@ -1500,7 +1514,7 @@ export default function GalaxyView({
                       enterFocus(cid, false);
                     }}
                   >
-                    #{cid} {n?.name ?? ""}
+                    #{cid} {n?.display_title ?? n?.name ?? ""}
                   </button>
                 </React.Fragment>
               );

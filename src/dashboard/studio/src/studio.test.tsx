@@ -264,7 +264,8 @@ describe("Protein Studio vNext (restored authentic style)", () => {
               links: [{ target: "Multi_Engine_Selection", label: "Multi_Engine_Selection" }],
               line_count: 40,
               range: [1, 40],
-              content: "# TFR1 靶点档案\n\n参考 [[Multi_Engine_Selection]]。",
+              content:
+                "# TFR1 靶点档案\n\n## 失败签名速查\n\n| 签名 | 处置 |\n| :--- | :--- |\n| `NO_CONTACT` | 改用 [[04_models_and_recipes/Multi_Engine_Selection\\|BindCraft2 / PPIFlow]] |\n\n参考 [[Multi_Engine_Selection]]。",
             },
             links: {
               path: "01_targets/TFR1.md",
@@ -374,13 +375,30 @@ describe("Protein Studio vNext (restored authentic style)", () => {
     fireEvent.click(screen.getByRole("tab", { name: /待审与提交/ }));
     await waitFor(() => {
       expect(screen.getByText("切换 TFR1 主力引擎至 BINDCRAFT2_DESIGN")).toBeTruthy();
+      expect(screen.getByTestId("unified-diff-view")).toBeTruthy();
+      expect(screen.getByText("+1")).toBeTruthy();
+      expect(screen.getByText("-1")).toBeTruthy();
     });
 
     fireEvent.click(screen.getByText("科研知识库"));
     await waitFor(() => {
       expect(screen.getByText("科研知识库（Obsidian Vault）")).toBeTruthy();
       expect(screen.getAllByText("TFR1 靶点档案").length).toBeGreaterThan(0);
+      // Verify real GFM Markdown table + escaped wikilink + Document Outline TOC
+      expect(screen.getByRole("table")).toBeTruthy();
+      expect(screen.getByText("NO_CONTACT")).toBeTruthy();
+      expect(screen.getByText("BindCraft2 / PPIFlow")).toBeTruthy();
+      expect(screen.getByText("文档大纲")).toBeTruthy();
+      expect(screen.getAllByText("失败签名速查").length).toBeGreaterThanOrEqual(2);
     });
+
+    // Verify collapsible folder tree actually toggles aria-expanded
+    const folderBtn = screen.getByRole("button", { name: /01 · 靶点科研档案/ });
+    expect(folderBtn.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(folderBtn);
+    expect(folderBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(folderBtn);
+    expect(folderBtn.getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.click(screen.getByText("RSI 与算力集群"));
     await waitFor(() => {
