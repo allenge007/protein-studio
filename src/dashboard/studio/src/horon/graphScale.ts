@@ -3,8 +3,8 @@ import type { HoronGraphData, HoronGraphLink, HoronGraphNode } from "./adapter";
 import { resolveNodeTone, type NodeTone } from "./nodeMeta";
 
 /** Switch non-focused cards to sleek compact pills above this node count or below COMPACT_ZOOM_THRESHOLD. */
-export const COMPACT_NODE_THRESHOLD = 24;
-export const COMPACT_ZOOM_THRESHOLD = 0.6;
+export const COMPACT_NODE_THRESHOLD = 28;
+export const COMPACT_ZOOM_THRESHOLD = 0.54;
 
 /** Auto-aggregate concepts into target/domain cluster cards above this filtered node count. */
 export const CLUSTER_AUTO_THRESHOLD = 48;
@@ -79,6 +79,14 @@ export function assignClusterMeta(node: HoronGraphNode): ClusterMeta {
       subtitle: `${node.target_id} 专属经验、护栏与诊断`,
       tone: resolveNodeTone(node.role, node.kind),
       targetId: node.target_id,
+    };
+  }
+  if (node.role === "trigger") {
+    return {
+      key: "domain:trigger",
+      label: "RSI 策略反射回路",
+      subtitle: "生理信号触发动态配比与研究议程",
+      tone: "trigger",
     };
   }
   if (node.role === "guard" || node.role === "sensor" || node.kind === "guardrail") {

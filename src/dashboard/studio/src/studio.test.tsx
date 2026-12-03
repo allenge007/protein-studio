@@ -469,36 +469,24 @@ describe("Protein Studio vNext (restored authentic style)", () => {
     expect(sub.nodes.length).toBeGreaterThanOrEqual(2);
     expect(sub.nodes.length).toBeLessThanOrEqual(16);
 
-    // 4. Mount MemoryView with ?demo_nodes=120 and verify auto-clustering & drill-down
+    // 4. Mount MemoryView with ?demo_nodes=120 and verify Living Constellation canvas + recall isolation
     window.history.pushState({}, "", "/?demo_nodes=120");
     try {
       const { MemoryView } = await import("./MemoryView");
       render(<MemoryView dark epoch={0} />);
 
       await waitFor(() => {
-        expect(screen.getByText(/簇聚合 ·/)).toBeTruthy();
-        expect(screen.getByText(/个主题簇/)).toBeTruthy();
+        expect(screen.getByText(/星图 · 120 节点/)).toBeTruthy();
+        expect(screen.getByText("星座连线")).toBeTruthy();
+        expect(screen.getByText("适应画布")).toBeTruthy();
       });
 
-      // Click a target cluster card to drill into it
-      const tfr1Card = screen
-        .getAllByText("靶点 TFR1")
-        .find((el) => el.classList.contains("hg-cluster-title"));
-      expect(tfr1Card).toBeTruthy();
-      fireEvent.mouseDown(tfr1Card!);
-      fireEvent.mouseUp(window);
-      await waitFor(() => {
-        expect(screen.getByText(/全部主题簇 \/ 靶点 TFR1/)).toBeTruthy();
-      });
-
-      // Switch to Flat view -> enters Compact Pill LOD for 120 nodes
-      fireEvent.click(screen.getByText("平铺"));
-      await waitFor(() => {
-        expect(screen.getByText(/紧凑胶囊 · 120 卡/)).toBeTruthy();
-      });
-
-      // Trigger recall on 120 nodes -> auto-isolates recall subgraph
+      // Trigger recall on 120 nodes and toggle recall subgraph isolation
       fireEvent.click(screen.getByText("SAG2-JEV 召回"));
+      await waitFor(() => {
+        expect(screen.getByText("仅看召回子图")).toBeTruthy();
+      });
+      fireEvent.click(screen.getByText("仅看召回子图"));
       await waitFor(() => {
         expect(screen.getByText("✓ 仅看召回子图")).toBeTruthy();
       });

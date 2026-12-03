@@ -327,7 +327,7 @@ export function OverviewView({
               {/* Column 1: Control Plane & Cognition */}
               <div className="topology-column">
                 <div className="column-label">
-                  控制面与认知核心<span>Pi 内核 · 记忆守卫 · 双引擎</span>
+                  控制面与认知核心<span>Pi 内核 · Horon · 6 引擎</span>
                 </div>
 
                 <div className="topology-node-shell is-active">
@@ -335,7 +335,7 @@ export function OverviewView({
                     <span className="node-icon"><Bot size={18} /></span>
                     <span className="topo-node-copy">
                       <strong>Pi 主脑 &amp; MCP</strong>
-                      <small className="mono">10 Tools · 5 Skills</small>
+                      <small className="mono">13 Tools · 5 Skills</small>
                     </span>
                     <i className="enabled-dot" />
                     <ChevronRight size={14} className="card-affordance" />
@@ -347,9 +347,9 @@ export function OverviewView({
                   <button type="button" className="topology-agent" onClick={onOpenMemory}>
                     <span className="node-icon"><BrainCircuit size={18} /></span>
                     <span className="topo-node-copy">
-                      <strong>Horon 记忆 &amp; JEV</strong>
+                      <strong>Horon 神经记忆</strong>
                       <small className="mono">
-                        {m.active} 概念 · {m.active_guards} Guard
+                        {m.active} 概念 · {m.active_guards}G/{m.active_triggers ?? 0}T
                       </small>
                     </span>
                     <i className="enabled-dot" />
@@ -380,8 +380,8 @@ export function OverviewView({
                   <button type="button" className="topology-agent" onClick={onOpenCluster}>
                     <span className="node-icon"><Sparkles size={18} /></span>
                     <span className="topo-node-copy">
-                      <strong>双引擎与 RSI</strong>
-                      <small className="mono">{c.active_arms} 活跃臂 · 双轨精修</small>
+                      <strong>多引擎与 E1–E3 RSI</strong>
+                      <small className="mono">{c.active_arms} 活跃臂 · 6 引擎</small>
                     </span>
                     <i className={c.active_arms > 0 ? "enabled-dot" : "quiet-dot"} />
                     <ChevronRight size={14} className="card-affordance" />

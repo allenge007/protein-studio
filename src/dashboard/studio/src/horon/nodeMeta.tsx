@@ -1,12 +1,12 @@
 import { Activity, BookOpen, Radio, Shield, Sparkles, Zap } from "lucide-react";
 import type { Role } from "./adapter";
 
-export type NodeTone = "guard" | "sensor" | "recipe" | "principle" | "diag";
+export type NodeTone = "guard" | "sensor" | "trigger" | "recipe" | "principle" | "diag";
 
 export function resolveNodeTone(role?: Role, kind?: string): NodeTone {
   if (role === "guard") return "guard";
   if (role === "sensor") return "sensor";
-  if (role === "trigger") return "recipe";
+  if (role === "trigger") return "trigger";
   if (kind === "recipe") return "recipe";
   if (kind === "failure_sig") return "diag";
   return "principle";

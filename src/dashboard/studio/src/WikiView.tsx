@@ -70,7 +70,7 @@ function renderMarkdownWithWikilinks(
           </code>,
         );
       } else if (m[4]) {
-        parts.push(<strong key={`${keyPrefix}-b-${idx++}`}>{m[4]}</strong>);
+        parts.push(<strong key={`${keyPrefix}-b-${idx++}`}>{renderInline(m[4], `${keyPrefix}-bi-${idx}`)}</strong>);
       }
       last = m.index + m[0].length;
     }
@@ -343,7 +343,11 @@ export function WikiView({
         <Panel
           className="wiki-sidebar-panel"
           title="Vault 目录"
-          subtitle={tree?.vault_dir ? `本地可直接用 Obsidian 打开：${tree.vault_dir}` : "加载目录中…"}
+          subtitle={
+            tree?.vault_dir
+              ? `Obsidian Vault：${tree.vault_dir.split("/").slice(-2).join("/")}`
+              : "加载目录中…"
+          }
         >
           {treeLoading && !tree ? (
             <Empty loading>正在同步 Obsidian 索引…</Empty>

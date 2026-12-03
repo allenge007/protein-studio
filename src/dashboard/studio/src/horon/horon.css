@@ -25,6 +25,10 @@
   --h-sensor-soft: rgba(2, 132, 199, 0.12);
   --h-sensor-border: rgba(2, 132, 199, 0.36);
 
+  --h-trigger: #6366f1;
+  --h-trigger-soft: rgba(99, 102, 241, 0.12);
+  --h-trigger-border: rgba(99, 102, 241, 0.38);
+
   --h-recipe: #059669;
   --h-recipe-soft: rgba(5, 150, 105, 0.12);
   --h-recipe-border: rgba(5, 150, 105, 0.36);
@@ -47,7 +51,7 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: clamp(540px, calc(100dvh - 208px), 780px);
+  height: clamp(580px, calc(100dvh - 188px), 820px);
   border-radius: 12px;
   border: 1px solid var(--h-border);
   overflow: hidden;
@@ -64,6 +68,10 @@
   --h-sensor: #38bdf8;
   --h-sensor-soft: rgba(56, 189, 248, 0.14);
   --h-sensor-border: rgba(56, 189, 248, 0.42);
+
+  --h-trigger: #818cf8;
+  --h-trigger-soft: rgba(129, 140, 248, 0.15);
+  --h-trigger-border: rgba(129, 140, 248, 0.44);
 
   --h-recipe: #10b981;
   --h-recipe-soft: rgba(16, 185, 129, 0.14);
@@ -549,7 +557,87 @@
 }
 
 .horon-root .hg-edge-base.is-dimmed {
-  opacity: 0.1;
+  opacity: 0.08;
+}
+
+.horon-root .hg-edge-base.is-quiet {
+  stroke-width: 1.05;
+  opacity: 0.13;
+}
+
+.dark .horon-root .hg-edge-base.is-quiet,
+.horon-root.is-dark .hg-edge-base.is-quiet {
+  opacity: 0.16;
+}
+
+.horon-root .hg-edge-trigger {
+  fill: none;
+  stroke: var(--h-trigger);
+  stroke-width: 1.75;
+  opacity: 0.78;
+  transition: opacity 0.2s, stroke-width 0.2s;
+}
+
+.horon-root .hg-edge-trigger.is-active {
+  stroke-width: 2.15;
+  opacity: 0.96;
+  stroke-dasharray: 6 4;
+  animation: flow 1.4s linear infinite;
+}
+
+.horon-root .hg-edge-trigger.is-dimmed {
+  opacity: 0.14;
+}
+
+/* ── Architectural Semantic Zone Frames ────────────────────────────────── */
+
+.horon-root .hg-zone-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  border-radius: 13px;
+  border: 1px dashed var(--h-border-strong);
+  background: color-mix(in srgb, var(--h-surface) 44%, transparent);
+  pointer-events: none;
+}
+
+.horon-root .hg-zone-box.tone-guard {
+  border-color: color-mix(in srgb, var(--h-guard) 30%, var(--h-border));
+  background: color-mix(in srgb, var(--h-guard-soft) 24%, transparent);
+}
+
+.horon-root .hg-zone-box.tone-trigger {
+  border-color: color-mix(in srgb, var(--h-trigger) 32%, var(--h-border));
+  background: color-mix(in srgb, var(--h-trigger-soft) 24%, transparent);
+}
+
+.horon-root .hg-zone-box.tone-recipe {
+  border-color: color-mix(in srgb, var(--h-recipe) 28%, var(--h-border));
+  background: color-mix(in srgb, var(--h-recipe-soft) 18%, transparent);
+}
+
+.horon-root .hg-zone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 13px;
+}
+
+.horon-root .hg-zone-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--h-fg);
+  opacity: 0.85;
+}
+
+.horon-root .hg-zone-sub {
+  font-size: 10.5px;
+  color: var(--h-fg-muted);
+  opacity: 0.78;
 }
 
 .horon-root .hg-edge-base.is-active {
@@ -603,9 +691,13 @@
   stroke: var(--h-recipe-border);
 }
 
+.horon-root .hg-edge-pill-bg.is-trigger {
+  stroke: var(--h-trigger-border);
+}
+
 .horon-root .hg-edge-pill-text {
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 10px;
+  font-weight: 650;
   fill: var(--h-guard);
   text-anchor: middle;
   dominant-baseline: middle;
@@ -616,17 +708,22 @@
   fill: var(--h-recipe);
 }
 
-/* ── Sleek Protein Studio Concept Node Cards (No Ugly Circles/Squares!) ── */
+.horon-root .hg-edge-pill-text.is-trigger {
+  fill: var(--h-trigger);
+}
+
+/* ── Sleek Protein Studio Concept Node Cards (Left Accent + Crisp Density) ─ */
 
 .horon-root .hg-node {
   position: absolute;
   top: 0;
   left: 0;
   z-index: 10;
-  width: 244px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  width: 248px;
+  padding: 8px 11px 8px 12px;
+  border-radius: 9px;
   border: 1px solid var(--h-border-strong);
+  border-left-width: 3px;
   background: var(--h-surface);
   box-shadow: var(--h-shadow-card);
   cursor: grab;
@@ -637,6 +734,13 @@
     opacity 0.2s ease,
     background-color 0.18s ease;
 }
+
+.horon-root .hg-node.kind-guard { border-left-color: var(--h-guard); }
+.horon-root .hg-node.kind-sensor { border-left-color: var(--h-sensor); }
+.horon-root .hg-node.kind-trigger { border-left-color: var(--h-trigger); }
+.horon-root .hg-node.kind-recipe { border-left-color: var(--h-recipe); }
+.horon-root .hg-node.kind-principle { border-left-color: var(--h-principle); }
+.horon-root .hg-node.kind-diag { border-left-color: var(--h-diag); }
 
 .horon-root .hg-node:hover {
   border-color: color-mix(in srgb, var(--h-primary) 55%, var(--h-border-strong));
@@ -671,6 +775,14 @@
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--h-guard) 28%, transparent),
     0 0 24px color-mix(in srgb, var(--h-guard) 22%, transparent),
+    var(--h-shadow-card);
+}
+
+.horon-root .hg-node.is-lit.kind-trigger {
+  border-color: var(--h-trigger);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--h-trigger) 28%, transparent),
+    0 0 24px color-mix(in srgb, var(--h-trigger) 22%, transparent),
     var(--h-shadow-card);
 }
 
@@ -709,21 +821,40 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.horon-root .hg-node-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.horon-root .hg-node-kb {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--h-recipe-soft);
+  color: var(--h-recipe);
+  border: 1px solid var(--h-recipe-border);
+  line-height: 1.25;
 }
 
 .horon-root .hg-node-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
 .horon-root .hg-node-icon {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -737,6 +868,11 @@
 .horon-root .hg-node-icon.tone-sensor {
   background: var(--h-sensor-soft);
   color: var(--h-sensor);
+}
+
+.horon-root .hg-node-icon.tone-trigger {
+  background: var(--h-trigger-soft);
+  color: var(--h-trigger);
 }
 
 .horon-root .hg-node-icon.tone-recipe {
@@ -793,9 +929,9 @@
 .horon-root .hg-node-name {
   display: block;
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 11.6px;
   font-weight: 650;
-  line-height: 1.35;
+  line-height: 1.32;
   color: var(--h-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -809,9 +945,9 @@
 }
 
 .horon-root .hg-node-desc {
-  margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 1.45;
+  margin: 3px 0 0;
+  font-size: 10.8px;
+  line-height: 1.38;
   color: var(--h-fg-muted);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -824,11 +960,11 @@
   -webkit-line-clamp: 3;
 }
 
-/* ── Compact Pill LOD (25..100+ nodes or zoomed out) ──────────────────── */
+/* ── Compact Pill LOD (29..100+ nodes or zoomed out) ──────────────────── */
 
 .horon-root .hg-node.is-compact {
   width: 204px;
-  padding: 7px 10px;
+  padding: 6px 9px;
   border-radius: 8px;
 }
 
@@ -1182,6 +1318,10 @@
 
 .horon-root .meta-role.kind-guard {
   color: var(--h-guard);
+}
+
+.horon-root .meta-role.kind-trigger {
+  color: var(--h-trigger);
 }
 
 .horon-root .meta-role.kind-plain {
@@ -1601,4 +1741,210 @@
   text-align: center;
   font-size: 12.5px;
   color: var(--h-fg-muted);
+}
+
+/* ── Living Constellation & Focal Orbit Canvas (Reference-Inspired Editorial Polish) ── */
+
+.horon-root .horon-constellation-stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background-color: var(--h-canvas);
+  background-image:
+    radial-gradient(circle at 50% 46%, rgba(217, 119, 87, 0.055), transparent 64%),
+    radial-gradient(var(--h-dot) 1px, transparent 1px);
+  background-size: 100% 100%, 28px 28px;
+}
+
+.dark .horon-root .horon-constellation-stage,
+.horon-root.is-dark .horon-constellation-stage {
+  background-image:
+    radial-gradient(circle at 50% 46%, rgba(217, 119, 87, 0.07), transparent 64%),
+    radial-gradient(var(--h-dot) 1px, transparent 1px);
+}
+
+.horon-root .horon-constellation-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: grab;
+}
+
+.horon-root .horon-constellation-canvas.dragging {
+  cursor: grabbing;
+}
+
+.horon-root .galaxy-hud-tl,
+.horon-root .galaxy-hud-tr,
+.horon-root .galaxy-hud-br {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--h-border);
+  background: color-mix(in srgb, var(--h-surface) 88%, transparent);
+  backdrop-filter: blur(8px);
+  font-size: 11.5px;
+  color: var(--h-fg-muted);
+  z-index: 12;
+  transition: right 0.2s var(--h-ease);
+}
+
+.horon-root .galaxy-hud-tl {
+  top: 12px;
+  left: 12px;
+  max-width: calc(100% - 140px);
+  pointer-events: none;
+}
+
+.horon-root .galaxy-hud-tl.is-interactive {
+  pointer-events: auto;
+}
+
+.horon-root .galaxy-hud-tr {
+  top: 12px;
+  right: 12px;
+  padding: 4px 6px;
+}
+
+.horon-root .galaxy-hud-br {
+  bottom: 12px;
+  right: 12px;
+  padding: 5px 9px;
+}
+
+.horon-root .hud-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.horon-root .hud-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.horon-root .hud-dot.is-terra {
+  background: #d97757;
+  box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.22);
+}
+
+.horon-root .hud-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h-fg-muted);
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.horon-root .hud-btn:hover {
+  background: var(--h-hover);
+  color: var(--h-fg);
+}
+
+.horon-root .hud-btn.is-outline {
+  border-color: var(--h-border-strong);
+  background: var(--h-surface);
+  color: var(--h-fg);
+  font-weight: 500;
+}
+
+.horon-root .hud-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--h-fg-muted);
+  user-select: none;
+  padding-right: 4px;
+}
+
+.horon-root .hud-hint {
+  font-size: 10.5px;
+  color: var(--h-fg-muted);
+  opacity: 0.85;
+}
+
+.horon-root .hud-sep {
+  opacity: 0.45;
+  margin: 0 2px;
+}
+
+.horon-root .focus-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.horon-root .focus-crumb button {
+  background: none;
+  border: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--h-fg-muted);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+
+.horon-root .focus-crumb button:hover {
+  background: var(--h-hover);
+  color: var(--h-fg);
+}
+
+.horon-root .focus-crumb button.is-current {
+  color: var(--h-fg);
+  font-weight: 600;
+}
+
+.horon-root .galaxy-tip {
+  position: absolute;
+  pointer-events: none;
+  max-width: 280px;
+  padding: 8px 11px;
+  border-radius: 7px;
+  border: 1px solid var(--h-border-strong);
+  background: color-mix(in srgb, var(--h-elevated) 96%, transparent);
+  box-shadow: var(--h-shadow-float);
+  font-size: 12px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.horon-root .galaxy-tip.is-kb {
+  border-color: var(--h-recipe-border);
+}
+
+.horon-root .galaxy-tip-title {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.8px;
+  font-weight: 650;
+  color: var(--h-fg);
+  word-break: break-word;
+}
+
+.horon-root .galaxy-tip-meta {
+  font-size: 10.5px;
+  color: var(--h-fg-muted);
+}
+
+.horon-root .galaxy-tip-body {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--h-fg);
+  opacity: 0.9;
 }

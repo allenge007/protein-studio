@@ -6,15 +6,15 @@
 
 **Pi-Native 全自动蛋白质干实验设计与自进化（RSI）科研系统**
 
-*Autonomous Protein Binder Design · Hermetic ESMFold2 Referee · Horon Executable Memory · Multi-Metric RSI*
+*Autonomous Protein Binder Design · Hermetic ESMFold2 Referee · Horon Neuro-Symbolic RSI · Obsidian SAG2-Wiki*
 
 <p>
-  <img src="https://img.shields.io/badge/Architecture-Pi--Native%20MCP-3b82f6?style=flat-square" alt="Pi-Native MCP" />
+  <img src="https://img.shields.io/badge/Architecture-Pi--Native%2013%20MCP-3b82f6?style=flat-square" alt="Pi-Native MCP" />
   <img src="https://img.shields.io/badge/Referee-ESMFold2%20fp32%20%2B%20ipSAE__min-10b981?style=flat-square" alt="ESMFold2 Hermetic Referee" />
-  <img src="https://img.shields.io/badge/Memory-Horon%20%2B%20SAG2--JEV-f59e0b?style=flat-square" alt="Horon + SAG2-JEV" />
-  <img src="https://img.shields.io/badge/Evolution-L3a%20%2F%20L3b%20RSI-6366f1?style=flat-square" alt="L3a/L3b RSI" />
+  <img src="https://img.shields.io/badge/Memory-Horon%20Circuits%20%2B%20Review%20Commit-f59e0b?style=flat-square" alt="Horon Circuits" />
+  <img src="https://img.shields.io/badge/Knowledge-Obsidian%20SAG2--Wiki%20(0--Embed)-0ea5e9?style=flat-square" alt="Obsidian SAG2-Wiki" />
+  <img src="https://img.shields.io/badge/Evolution-E0--E3%20RSI%20%2B%206%20Engines-6366f1?style=flat-square" alt="E0-E3 RSI" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
-  <img src="https://img.shields.io/badge/Studio-React%20%2B%20Mol*-0ea5e9?style=flat-square&logo=react&logoColor=white" alt="React + Mol*" />
 </p>
 
 <p>
@@ -32,7 +32,7 @@
 <div align="center">
   <img src="docs/assets/studio-overview.png" alt="Protein Studio — 系统实时协作拓扑与七赛道工作台" width="100%" />
   <br />
-  <sub><strong>Protein Studio 工作台</strong>：从 Pi 主脑与 Horon 红石守卫，经七赛道双引擎工作流，实时分流至 Compute-Hub GPU（生成优化 / 官方裁判）并沉淀至 G0–G3 确定性门禁与 L0 存储。</sub>
+  <sub><strong>Protein Studio 工作台</strong>：从 Pi 主脑（13 MCP · 5 Skills）与 Horon 神经符号守卫/触发器，经七赛道 6 引擎工作流，实时分流至 Compute-Hub GPU（动态 <code>gen:eval</code> 配比 / 锁定官方裁判）并沉淀至 G0–G3 确定性门禁与 L0 存储。</sub>
 </div>
 
 ---
@@ -65,24 +65,52 @@
   <img src="docs/assets/studio-target-3d.png" alt="Protein Studio — 3D 复合物结构与官方多核验工作台" width="100%" />
 </div>
 
-### 2. Horon + SAG2(JEV) 可执行知识图谱与红石守卫
+### 2. Horon 流体记忆星图、原位聚焦轨道与分级 Review Commit
 
-在统一暗色观星台界面下可视化全部概念节点、**传感器→守卫抑制回路**（Sensor / Guard）与共读联想边；支持百级节点 4 层可扩展渲染（3 级语义 LOD、四叉树零重叠碰撞、主题自动簇聚合、1-Click 仅看召回子图），并可直接在网页发起实时 `SAG2-JEV` / `BM25` 情境召回与护栏规则审查。
+采用高分 HTML5 Canvas **流体星座（Living Constellation）**呈现全部 Horon 概念与神经回路：以紧凑几何星点区分角色（`●` 锚点/配方、`○` Sensor 传感器、`■` Guard 守卫、`◆` Trigger 策略触发器），辅以柔和呼吸光晕、带流光粒子的二次贝塞尔共读边、`→` 策略触发边与 `—|` 抑制断路端帽。点击任意星点即在**原位平滑展开焦点轨道**（左侧上游/同星座节点、右侧下游节点与**鼠尾草绿六边形 Obsidian `kb` 卫星**），并配套 **待审与提交（Review Commit & 1-Click Rollback）** 人工把关队列。
 
 <div align="center">
-  <img src="docs/assets/studio-horon-memory.png" alt="Protein Studio — Horon + SAG2-JEV 可执行知识图谱" width="100%" />
+  <img src="docs/assets/studio-horon-memory.png" alt="Protein Studio — Horon 流体记忆星图与神经反射回路" width="100%" />
+  <br />
+  <sub><strong>Horon 记忆星图总览</strong>：18 个可执行神经概念自然聚簇为星座，支持自由拖拽、滚轮缩放、角色筛选与实时 SAG2-JEV 情境召回点亮。</sub>
 </div>
 
-> **个人配置与共享代码完全隔离**：看板右上角内置无密钥 **⚙️ 运行参数设置** 弹窗，可随时调整 Compute-Hub 地址、Worker 最大并发数、巡检间隔与 JEV 记忆开关，自动写入 Git 忽略的 `configs/local/settings.yaml` 并原样保留本机密钥引用。
+<br />
+
+<div align="center">
+  <img src="docs/assets/studio-horon-orbit.png" alt="Protein Studio — Horon 原位聚焦轨道与 Obsidian kb 卫星" width="100%" />
+  <br />
+  <sub><strong>原位焦点轨道（Focal Orbit）</strong>：点击 <code>#16 trigger_alt_engine_research</code> 原位聚焦，左弧展示上游触发传感器与抑制边（<code>—|</code>），右弧弹出可一键跳转的 Obsidian <code>kb</code> 六边形卫星，右侧同步展开策略触发器详情抽屉。</sub>
+</div>
+
+### 3. 零向量库 Obsidian 科研知识库（SAG2-Wiki 多跳检索）
+
+内置 100% 兼容 **Obsidian** 的 Markdown + `[[wikilinks]]` 科研知识库（默认位于 Git 忽略的 `runs/vault/`，可在右上角设置绑定任意本地 Vault），完全**零 Embedding / 零向量库**：通过 SQLite FTS5 BM25 隐式超图 + Obsidian 双链反向链接 + JEV Decisions API 进行 1–3 跳证据链检索，断网无缝回退本地 BM25。
+
+<div align="center">
+  <img src="docs/assets/studio-wiki.png" alt="Protein Studio — 零向量库 Obsidian SAG2-Wiki 多跳检索" width="100%" />
+  <br />
+  <sub><strong>Obsidian SAG2-Wiki 科研知识库</strong>：实时调用 JEV 判别引擎检索靶点档案、失败诊断手册与多模型选择指南，并自动激活领域术语进行多跳展开。</sub>
+</div>
+
+### 4. E1–E3 自进化控制台与 6 引擎 `EngineRegistry`
+
+在同一视图中实时掌控 E1 在线遥测（GPU 有效占比、队列饥饿、单评价 Token 消耗、磁盘水位）、工作守恒动态 `gen:eval` 槽位配比滑条、**6 大生成/精修引擎实证画像表**（`RFD4 De Novo` / `RFD4 Partial` / `Local CDR` / `BindCraft2` / `PPIFlow` / `PointPolish`）、Horon 策略神经元研究议程与 DGM 沙盒演进档案库。
+
+<div align="center">
+  <img src="docs/assets/studio-rsi-engines.png" alt="Protein Studio — E1-E3 自进化策略与 6 引擎 EngineRegistry" width="100%" />
+</div>
+
+> **个人配置与共享代码完全隔离**：看板右上角内置无密钥 **⚙️ 运行参数设置** 弹窗，可随时调整 Compute-Hub 地址、Worker 最大并发数、巡检间隔、Obsidian `wiki_vault_dir` 与 JEV 记忆开关，自动写入 Git 忽略的 `configs/local/settings.yaml` 并原样保留本机密钥引用。
 
 ---
 
 ## 系统架构与科学闭环
 
 <div align="center">
-  <img src="docs/assets/architecture.svg" alt="Figure 1 — Protein Studio Pi-Native Autonomous Protein Design & Verifiable RSI Architecture" width="100%" />
+  <img src="docs/assets/architecture.svg" alt="Figure 1 — Protein Studio Pi-Native Autonomous Protein Design, Horon Neuro-Symbolic RSI & SAG2-Wiki Architecture" width="100%" />
   <br />
-  <sub><strong>Figure 1 · 系统总体架构</strong>：<strong>(a)</strong> Pi 原生主脑与 Horon 红石守卫/SAG2-JEV 记忆；<strong>(b)</strong> 0-LLM 飞轮驱动 Compute-Hub 统一 GPU 池（Track A RFD4+MPNN / Track B PAE-CDR → 锁定 ESMFold2 官方裁判）并经 G0–G3 门禁沉淀至 L0；<strong>(c)</strong> 独立于裁判的 L3a 在线校准与 L3b 沙盒帕累托自进化闭环。</sub>
+  <sub><strong>Figure 1 · 系统总体架构</strong>：<strong>(a)</strong> Pi 原生主脑（5 Skills · 13 MCP）、Horon 神经符号回路（<code>Sensor → Guard / Trigger</code> + 分级 Review Commit）与零向量库 Obsidian SAG2-Wiki；<strong>(b)</strong> 0-LLM 飞轮按动态 <code>gen:eval</code> 配比驱动 Compute-Hub 统一 GPU 池（6 引擎 <code>EngineRegistry</code> → 锁定 ESMFold2 官方裁判）并经 G0–G3 门禁沉淀至 L0；<strong>(c)</strong> E1 在线生理反射、E2 议程驱动多模型试验与 E3 DGM 隔离沙盒（<code>Gate A + Gate B</code> 帕累托 → 人工 Review Commit）自进化闭环。</sub>
 </div>
 
 ### 五条不可妥协的工程铁律

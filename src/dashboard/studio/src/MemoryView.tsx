@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, Check, GitCommitHorizontal, Layers, RotateCcw, Search, X, Zap } from "lucide-react";
+import { BookOpen, Check, GitCommitHorizontal, RotateCcw, Search, X, Zap } from "lucide-react";
 import { Button, Empty, Panel, Segments, Tag, useToast } from "./ui";
 import {
   fetchJson,
@@ -13,26 +13,18 @@ import { fmtTime } from "./domain";
 import {
   buildConceptDetail,
   buildHoronGraph,
-  buildNeighborhood,
 } from "./horon/adapter";
 import {
-  assignClusterMeta,
-  buildClusterGraph,
-  CLUSTER_AUTO_THRESHOLD,
-  COMPACT_NODE_THRESHOLD,
   extractTargetOptions,
   filterGraph,
-  type DensityMode,
   type RoleFilter,
 } from "./horon/graphScale";
 import { generateSyntheticMemory } from "./horon/synthetic";
 import GalaxyView from "./horon/GalaxyView";
-import ClusterGraphView from "./horon/ClusterGraphView";
-import DissectionView from "./horon/DissectionView";
 import InspectorSidebar from "./horon/InspectorSidebar";
 import "./horon/horon.css";
 
-type HoronMode = "galaxy" | "dissection" | "review" | "audit";
+type HoronMode = "galaxy" | "review" | "audit";
 
 const KIND_LABEL: Record<string, string> = {
   guardrail: "工程护栏",
@@ -128,16 +120,14 @@ export function MemoryView({
   };
 
   const [mode, setMode] = useState<HoronMode>("galaxy");
-  const [focalId, setFocalId] = useState<number | null>(null);
+  const [focusRequestId, setFocusRequestId] = useState<number | null>(null);
   const [inspectedId, setInspectedId] = useState<number | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorWidth, setInspectorWidth] = useState(380);
+  const [inspectorWidth, setInspectorWidth] = useState(360);
 
-  // Scalability scope, filter & density controls
+  // Scope & role filters
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("ALL");
   const [targetFilter, setTargetFilter] = useState<string>("ALL");
-  const [densityMode, setDensityMode] = useState<DensityMode>("auto");
-  const [activeClusterKey, setActiveClusterKey] = useState<string | null>(null);
   const [recallOnly, setRecallOnly] = useState(false);
 
   const [query, setQuery] = useState("");
@@ -160,40 +150,15 @@ export function MemoryView({
       filterGraph(fullGraph, {
         target: targetFilter,
         role: roleFilter,
-        clusterKey: activeClusterKey,
+        clusterKey: null,
         recallOnly: Boolean(recallRes) && recallOnly,
       }),
-    [fullGraph, targetFilter, roleFilter, activeClusterKey, recallRes, recallOnly],
+    [fullGraph, targetFilter, roleFilter, recallRes, recallOnly],
   );
-
-  // Decide whether to show Cluster Hub cards vs flat Studio concept cards
-  const useClusterView =
-    !activeClusterKey &&
-    !(Boolean(recallRes) && recallOnly) &&
-    (densityMode === "cluster" ||
-      (densityMode === "auto" && filteredGraph.nodes.length > CLUSTER_AUTO_THRESHOLD));
-
-  const clusterGraph = useMemo(
-    () => (useClusterView ? buildClusterGraph(filteredGraph) : null),
-    [useClusterView, filteredGraph],
-  );
-
-  const activeClusterLabel = useMemo(() => {
-    if (!activeClusterKey) return null;
-    const sample = fullGraph.nodes.find((n) => assignClusterMeta(n).key === activeClusterKey);
-    return sample ? assignClusterMeta(sample).label : activeClusterKey;
-  }, [activeClusterKey, fullGraph.nodes]);
-
-  const effectiveFocalId = focalId ?? inspectedId ?? concepts[0]?.id ?? null;
 
   const inspectedConcept = useMemo(
     () => buildConceptDetail(mem, inspectedId, recallHits),
     [mem, inspectedId, recallHits],
-  );
-
-  const neighborhood = useMemo(
-    () => (mode === "dissection" ? buildNeighborhood(mem, effectiveFocalId, recallHits) : null),
-    [mem, mode, effectiveFocalId, recallHits],
   );
 
   const localMatches = useMemo(() => {
@@ -252,22 +217,19 @@ export function MemoryView({
     setInspectorOpen(true);
   }, []);
 
-  const enterDissection = useCallback((id: number) => {
-    setFocalId(id);
+  const focusNodeOnConstellation = useCallback((id: number) => {
+    setMode("galaxy");
+    setFocusRequestId(id);
     setInspectedId(id);
     setInspectorOpen(true);
-    setMode("dissection");
     setDropdownOpen(false);
   }, []);
 
-  const handleNavigate = useCallback(
-    (id: number) => {
-      setInspectedId(id);
-      setInspectorOpen(true);
-      if (mode === "dissection") setFocalId(id);
-    },
-    [mode],
-  );
+  const handleNavigate = useCallback((id: number) => {
+    setFocusRequestId(id);
+    setInspectedId(id);
+    setInspectorOpen(true);
+  }, []);
 
   const runRecall = async (offline: boolean, explicitQuery?: string) => {
     const q = (explicitQuery ?? query).trim() || QUICK_QUERIES[0];
@@ -315,14 +277,9 @@ export function MemoryView({
         );
       }
       setRecallRes(res);
-      // On large knowledge graphs (>48 nodes), automatically narrow to the crisp 1-hop recall subgraph
-      if (concepts.length > CLUSTER_AUTO_THRESHOLD) {
-        setRecallOnly(true);
-        setActiveClusterKey(null);
-      }
       if (res.hits.length > 0) {
+        setFocusRequestId(res.hits[0].id);
         setInspectedId(res.hits[0].id);
-        setFocalId(res.hits[0].id);
         setInspectorOpen(true);
       }
     } catch (e) {
@@ -343,20 +300,14 @@ export function MemoryView({
   const jev = mem?.jev;
   const litRecallCount = (recallHits ?? []).filter((h) => h.score >= 0.35).length;
 
-  const activeTierLabel = useClusterView
-    ? `簇聚合 · ${clusterGraph?.clusters.length ?? 0} 簇`
-    : filteredGraph.nodes.length > COMPACT_NODE_THRESHOLD
-      ? `紧凑胶囊 · ${filteredGraph.nodes.length} 卡`
-      : `完整卡片 · ${filteredGraph.nodes.length} 卡`;
-
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div className="page-heading">
         <div>
-          <div className="eyebrow">HORON MEMORY · KNOWLEDGE GRAPH &amp; SAG2-JEV</div>
+          <div className="eyebrow">HORON MEMORY · LIVING CONSTELLATION &amp; SAG2-JEV</div>
           <h1>Horon 记忆图谱</h1>
           <p>
-            可拖拽概念节点与神经抑制回路 · 支持百级概念自动簇聚合与胶囊 LOD · 发起 SAG2-JEV 情境召回聚焦关联子图
+            流体星座与原位聚焦轨道 · 点击任意星点进入焦点轨道查看上下游神经回路与 Obsidian kb 卫星 · 支持 SAG2-JEV 语义召回与分级 Review Commit
           </p>
         </div>
         <div className="actions">
@@ -399,18 +350,12 @@ export function MemoryView({
               value={mode}
               onChange={(v) => {
                 const next = v as HoronMode;
-                if (next === "dissection" && focalId == null && concepts.length > 0) {
-                  const pick = inspectedId ?? concepts[0].id;
-                  setFocalId(pick);
-                  setInspectedId(pick);
-                }
                 if (next === "audit" || next === "review") setInspectorOpen(false);
                 setMode(next);
               }}
               ariaLabel="Horon 视图切换"
               items={[
-                ["galaxy", "全局图谱"],
-                ["dissection", "邻域聚焦"],
+                ["galaxy", "记忆星图"],
                 ["review", `待审与提交 (${pendingReviews.length})`],
                 ["audit", `清单与审计 (${concepts.length})`],
               ]}
@@ -500,7 +445,7 @@ export function MemoryView({
                             key={m.id}
                             type="button"
                             className="horon-dropdown-item"
-                            onClick={() => enterDissection(m.id)}
+                            onClick={() => focusNodeOnConstellation(m.id)}
                           >
                             <div className="horon-dropdown-row">
                               <span className="horon-dropdown-name mono">{m.name}</span>
@@ -542,7 +487,7 @@ export function MemoryView({
           </div>
         </header>
 
-        {/* Compact Scope, Role & LOD Density Filter Bar (Galaxy mode only) */}
+        {/* Minimal Single-Line Scope & Role Filter Bar (Constellation mode only) */}
         {mode === "galaxy" && (
           <div className="horon-filterbar">
             <div className="horon-filter-group" role="group" aria-label="角色筛选">
@@ -563,10 +508,7 @@ export function MemoryView({
                 className="horon-filter-select"
                 aria-label="靶点作用域"
                 value={targetFilter}
-                onChange={(e) => {
-                  setTargetFilter(e.target.value);
-                  setActiveClusterKey(null);
-                }}
+                onChange={(e) => setTargetFilter(e.target.value)}
               >
                 <option value="ALL">全部作用域</option>
                 <option value="GLOBAL">通用跨靶点</option>
@@ -579,41 +521,9 @@ export function MemoryView({
             </div>
 
             <div className="horon-filter-group">
-              <span className="horon-tier-badge">{activeTierLabel}</span>
-              <span className="horon-filter-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className={`horon-filter-pill ${densityMode === "auto" ? "is-active" : ""}`}
-                title="<=48 自动平铺，>48 自动按主题/靶点簇聚合"
-                onClick={() => {
-                  setDensityMode("auto");
-                  setActiveClusterKey(null);
-                }}
-              >
-                自动分层
-              </button>
-              <button
-                type="button"
-                className={`horon-filter-pill ${densityMode === "flat" ? "is-active" : ""}`}
-                onClick={() => {
-                  setDensityMode("flat");
-                  setActiveClusterKey(null);
-                }}
-              >
-                平铺
-              </button>
-              <button
-                type="button"
-                className={`horon-filter-pill ${densityMode === "cluster" ? "is-active" : ""}`}
-                onClick={() => {
-                  setDensityMode("cluster");
-                  setActiveClusterKey(null);
-                  setRecallOnly(false);
-                }}
-              >
-                <Layers size={12} />
-                按簇聚合
-              </button>
+              <span className="horon-tier-badge">
+                星图 · {filteredGraph.nodes.length} 节点 · {filteredGraph.links.length} 连线
+              </span>
             </div>
           </div>
         )}
@@ -630,10 +540,7 @@ export function MemoryView({
             <button
               type="button"
               className={`horon-recall-toggle ${recallOnly ? "is-on" : ""}`}
-              onClick={() => {
-                setRecallOnly((v) => !v);
-                setActiveClusterKey(null);
-              }}
+              onClick={() => setRecallOnly((v) => !v)}
             >
               {recallOnly ? "✓ 仅看召回子图" : "仅看召回子图"}
             </button>
@@ -642,7 +549,7 @@ export function MemoryView({
                 key={h.id}
                 type="button"
                 className={`horon-recall-hit-btn ${inspectedId === h.id ? "active" : ""}`}
-                onClick={() => handleNavigate(h.id)}
+                onClick={() => focusNodeOnConstellation(h.id)}
               >
                 <span>{h.name}</span>
                 <b>{h.score.toFixed(2)}</b>
@@ -655,6 +562,7 @@ export function MemoryView({
                 setRecallRes(null);
                 setRecallOnly(false);
                 setQuery("");
+                setFocusRequestId(null);
                 setInspectorOpen(false);
                 setInspectedId(null);
               }}
@@ -664,46 +572,25 @@ export function MemoryView({
           </div>
         )}
 
-        {/* Main Unified Interactive Graph Workspace */}
+        {/* Main Unified Living Constellation & Focal Orbit Workspace */}
         <div className="horon-workspace">
-          {mode === "galaxy" && useClusterView && clusterGraph && (
-            <ClusterGraphView
-              graph={clusterGraph}
-              totalNodes={filteredGraph.nodes.length}
-              inspectorOpen={inspectorOpen}
-              inspectorWidth={inspectorWidth}
-              onDrillCluster={(key) => {
-                setActiveClusterKey(key);
-                setInspectorOpen(false);
-              }}
-            />
-          )}
-
-          {mode === "galaxy" && !useClusterView && (
+          {mode === "galaxy" && (
             <GalaxyView
               data={filteredGraph}
+              dark={dark}
               selectedId={inspectedId}
+              focusRequestId={focusRequestId}
               hasRecall={Boolean(recallRes)}
               inspectorOpen={inspectorOpen}
               inspectorWidth={inspectorWidth}
-              activeClusterLabel={activeClusterLabel}
-              onExitCluster={() => setActiveClusterKey(null)}
+              onToggleInspector={() => setInspectorOpen((v) => !v)}
+              onNodeFocus={openInspector}
               onClearSelection={() => {
+                setFocusRequestId(null);
                 setInspectorOpen(false);
                 setInspectedId(null);
               }}
-              onNodeClick={openInspector}
-              onNodeDoubleClick={enterDissection}
-            />
-          )}
-
-          {mode === "dissection" && neighborhood && (
-            <DissectionView
-              data={neighborhood}
-              onNavigate={enterDissection}
-              onInspect={openInspector}
-              onBack={() => setMode("galaxy")}
-              rightInset={inspectorOpen ? inspectorWidth : 0}
+              onOpenWiki={onOpenWiki}
             />
           )}
 
@@ -831,7 +718,7 @@ export function MemoryView({
                         <tr
                           key={c.id}
                           className="is-clickable"
-                          onClick={() => enterDissection(c.id)}
+                          onClick={() => focusNodeOnConstellation(c.id)}
                         >
                           <td className="horon-audit-name">{c.name}</td>
                           <td className="is-nowrap">
@@ -888,15 +775,13 @@ export function MemoryView({
             </div>
           )}
 
-          {mode !== "audit" && mode !== "review" && (
+          {mode === "galaxy" && (
             <InspectorSidebar
               concept={inspectedConcept}
               open={inspectorOpen && Boolean(inspectedConcept)}
-              showFocusButton={mode === "galaxy"}
-              onFocusDissection={enterDissection}
+              showFocusButton={false}
               onClose={() => {
                 setInspectorOpen(false);
-                setInspectedId(null);
               }}
               onNavigate={handleNavigate}
               onOpenWiki={onOpenWiki}

@@ -27,6 +27,7 @@ export interface HoronGraphNode {
   role: Role;
   is_active: number;
   target_id?: string | null;
+  kb_path?: string;
   when_to_read: string | null;
   degree: number;
   tags: string[];
@@ -233,6 +234,7 @@ export function buildHoronGraph(
       role: toRole(c.role),
       is_active: isLitNode(c, recallMap),
       target_id: c.target_id,
+      kb_path: c.kb_path || undefined,
       when_to_read: c.when_to_read || null,
       degree: degree.get(c.id) ?? 0,
       tags: c.tags ?? [],
