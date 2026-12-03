@@ -1,0 +1,330 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 656" width="1200" height="656" fill="none">
+  <title>Protein Studio vNext — Pi-Native Autonomous Protein Design &amp; Verifiable RSI Architecture</title>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Inter", "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; }
+    </style>
+
+    <!-- Subtle scientific paper dot grid -->
+    <pattern id="paper-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="0.85" fill="#CBD5E1" opacity="0.45"/>
+    </pattern>
+
+    <!-- Crisp subtle card shadow -->
+    <filter id="card-shadow" x="-6%" y="-6%" width="112%" height="118%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+
+    <!-- Directional arrowheads -->
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0E7490"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Academic Paper Sheet -->
+  <rect x="0.75" y="0.75" width="1198.5" height="654.5" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5"/>
+  <rect x="16" y="76" width="1168" height="546" rx="12" fill="url(#paper-grid)" opacity="0.65"/>
+
+  <!-- ================= HEADER BAR ================= -->
+  <g>
+    <!-- Mini Fold-A Logo -->
+    <rect x="24" y="18" width="38" height="38" rx="10" fill="#0F172A"/>
+    <g transform="translate(29 23) scale(0.58)">
+      <path d="M12 37V14a7 7 0 0 1 14 0v20a7 7 0 0 0 14 0V11" stroke="#93C5FD" stroke-width="5.2" stroke-linecap="round"/>
+      <path d="M6 30 34 15a7 7 0 0 1 7 12L14 41" stroke="#3B82F6" stroke-width="5.2" stroke-linecap="round"/>
+    </g>
+
+    <rect x="74" y="19" width="52" height="20" rx="5" fill="#0F172A"/>
+    <text x="100" y="33" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FFFFFF" letter-spacing="0.06em">FIG. 1</text>
+
+    <text x="136" y="34" class="sans" font-size="16" font-weight="700" fill="#0F172A">Protein Studio · Pi-Native 自主蛋白质设计与多维自进化闭环架构</text>
+    <text x="74" y="54" class="sans" font-size="11.5" fill="#64748B">Control-plane inversion decoupling LLM reasoning, 0-LLM GPU orchestration, locked ESMFold2 evaluation, and verifiable L3a/L3b RSI</text>
+
+    <!-- Legend (top right) -->
+    <g transform="translate(838 24)">
+      <rect x="0" y="0" width="338" height="28" rx="7" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+      <line x1="12" y1="14" x2="34" y2="14" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+      <text x="41" y="18" class="sans" font-size="10.5" font-weight="600" fill="#334155">计算主数据流</text>
+
+      <line x1="120" y1="14" x2="142" y2="14" stroke="#059669" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+      <text x="149" y="18" class="sans" font-size="10.5" font-weight="600" fill="#065F46">锁定裁判与门禁</text>
+
+      <line x1="238" y1="14" x2="260" y2="14" stroke="#D97706" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arrow-amber)"/>
+      <text x="267" y="18" class="sans" font-size="10.5" font-weight="600" fill="#92400E">RSI 反馈闭环</text>
+    </g>
+
+    <line x1="24" y1="70" x2="1176" y2="70" stroke="#E2E8F0" stroke-width="1"/>
+  </g>
+
+  <!-- ================= LANE 1: CONTROL PLANE & MEMORY ================= -->
+  <g>
+    <rect x="24" y="88" width="258" height="378" rx="12" fill="#F5F7FC" stroke="#CBD5E8" stroke-width="1.2"/>
+    <!-- Step Circle + Lane Header -->
+    <circle cx="46" cy="112" r="11" fill="#3B5BDB"/>
+    <text x="46" y="116" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#FFFFFF">1</text>
+    <text x="64" y="112" class="sans" font-size="13" font-weight="700" fill="#1E293B">控制面与可执行记忆</text>
+    <text x="64" y="126" class="mono" font-size="9.5" font-weight="600" fill="#64748B" letter-spacing="0.06em">CONTROL PLANE · COGNITION</text>
+
+    <!-- Card 1A: Pi Brain -->
+    <rect x="38" y="140" width="230" height="86" rx="9" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.2" filter="url(#card-shadow)"/>
+    <rect x="48" y="150" width="24" height="24" rx="6" fill="#EEF2FF"/>
+    <!-- Minimal node icon -->
+    <circle cx="60" cy="162" r="5" stroke="#4F46E5" stroke-width="1.8"/>
+    <circle cx="60" cy="162" r="1.8" fill="#4F46E5"/>
+    <text x="80" y="162" class="sans" font-size="12.5" font-weight="700" fill="#0F172A">Pi 原生科研主脑</text>
+    <text x="80" y="176" class="mono" font-size="9.5" fill="#4F46E5">External LLM Gateway + /model</text>
+    <line x1="48" y1="186" x2="258" y2="186" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="48" y="201" class="sans" font-size="10.8" fill="#475569">• 5 套高内聚科研方法论 Skills</text>
+    <text x="48" y="217" class="sans" font-size="10.8" fill="#475569">• 10 个确定性 MCP 工具 (JSON-RPC)</text>
+
+    <!-- Bidirectional arrow 1A <-> 1B -->
+    <line x1="153" y1="228" x2="153" y2="252" stroke="#4F46E5" stroke-width="1.6" marker-start="url(#arrow-indigo)" marker-end="url(#arrow-indigo)"/>
+    <rect x="164" y="232" width="84" height="16" rx="4" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="0.8"/>
+    <text x="206" y="243.5" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#4338CA">tool_call Hook</text>
+
+    <!-- Card 1B: Horon Memory -->
+    <rect x="38" y="256" width="230" height="116" rx="9" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.2" filter="url(#card-shadow)"/>
+    <rect x="48" y="266" width="24" height="24" rx="6" fill="#FEF3C7"/>
+    <!-- Shield icon -->
+    <path d="M60 271 L66 273.5 V278.5 C66 282 63.4 284.7 60 286 C56.6 284.7 54 282 54 278.5 V273.5 Z" stroke="#D97706" stroke-width="1.6" fill="none"/>
+    <text x="80" y="278" class="sans" font-size="12.5" font-weight="700" fill="#0F172A">Horon + SAG2(JEV) 记忆</text>
+    <text x="80" y="292" class="mono" font-size="9.5" fill="#B45309">Redstone Guard · memory.sqlite</text>
+    <line x1="48" y1="302" x2="258" y2="302" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="48" y="317" class="sans" font-size="10.8" fill="#475569">• 语义两跳联想 (断网退本地 BM25)</text>
+    <text x="48" y="333" class="sans" font-size="10.8" fill="#475569">• 传感器抑制回路 (Sensor ⊣ Guard)</text>
+    <!-- Role chips -->
+    <rect x="48" y="344" width="54" height="18" rx="4" fill="#FEF3C7"/>
+    <text x="75" y="356.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#92400E">Guard</text>
+    <rect x="108" y="344" width="58" height="18" rx="4" fill="#DBEAFE"/>
+    <text x="137" y="356.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#1E40AF">Sensor</text>
+    <rect x="172" y="344" width="70" height="18" rx="4" fill="#F1F5F9"/>
+    <text x="207" y="356.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#475569">Co-read</text>
+
+    <!-- Guardrail Example Callout -->
+    <rect x="38" y="384" width="230" height="68" rx="8" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="50" y="402" class="sans" font-size="10.5" font-weight="700" fill="#92400E">红石硬拦截实例（&lt; 20 ms）</text>
+    <text x="50" y="420" class="sans" font-size="10.3" fill="#78350F">• 拦截 TFR1 同源二聚体 OOM 提交</text>
+    <text x="50" y="436" class="sans" font-size="10.3" fill="#78350F">• 锁定官方裁判源码，禁止自主篡改</text>
+  </g>
+
+  <!-- ================= LANE 2: 0-LLM FLYWHEEL ================= -->
+  <g>
+    <rect x="312" y="88" width="246" height="378" rx="12" fill="#F0F7FF" stroke="#BFDBFE" stroke-width="1.2"/>
+    <circle cx="334" cy="112" r="11" fill="#2563EB"/>
+    <text x="334" y="116" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#FFFFFF">2</text>
+    <text x="352" y="112" class="sans" font-size="13" font-weight="700" fill="#1E293B">0-LLM 后台飞轮调度</text>
+    <text x="352" y="126" class="mono" font-size="9.5" font-weight="600" fill="#64748B" letter-spacing="0.06em">LAYER 1 · OFFLINE ALWAYS-ON</text>
+
+    <!-- Card 2A: Flywheel Worker -->
+    <rect x="326" y="140" width="218" height="100" rx="9" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.2" filter="url(#card-shadow)"/>
+    <rect x="336" y="150" width="24" height="24" rx="6" fill="#DBEAFE"/>
+    <!-- Loop/gear icon -->
+    <path d="M348 156 A6 6 0 1 1 342.8 165" stroke="#2563EB" stroke-width="1.8" stroke-linecap="round"/>
+    <path d="M342 162 L342.8 165.5 L346.2 164.6" stroke="#2563EB" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="368" y="162" class="sans" font-size="12.5" font-weight="700" fill="#0F172A">Flywheel Worker</text>
+    <text x="368" y="176" class="mono" font-size="9.5" fill="#2563EB">Zero-LLM Hot Path Daemon</text>
+    <line x1="336" y1="186" x2="534" y2="186" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="336" y="201" class="sans" font-size="10.8" fill="#475569">• UCB1 多臂优先级自动补队派卡</text>
+    <text x="336" y="216" class="sans" font-size="10.8" fill="#475569">• PID + 产物数断点续传（免时钟漂移）</text>
+    <text x="336" y="231" class="sans" font-size="10.2" fill="#64748B">• LLM 离线或限流时持续 24/7 保活</text>
+
+    <!-- Downward arrow 2A -> 2B -->
+    <line x1="435" y1="242" x2="435" y2="258" stroke="#2563EB" stroke-width="1.6" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)"/>
+
+    <!-- Card 2B: SQLite WAL Ledger -->
+    <rect x="326" y="262" width="218" height="88" rx="9" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.2" filter="url(#card-shadow)"/>
+    <rect x="336" y="270" width="24" height="24" rx="6" fill="#EFF6FF"/>
+    <!-- DB cylinder icon -->
+    <ellipse cx="348" cy="277" rx="6" ry="2.4" stroke="#1D4ED8" stroke-width="1.5"/>
+    <path d="M342 277 V286 C342 287.4 344.7 288.4 348 288.4 C351.3 288.4 354 287.4 354 286 V277" stroke="#1D4ED8" stroke-width="1.5"/>
+    <text x="368" y="282" class="sans" font-size="12.5" font-weight="700" fill="#0F172A">SQLite WAL 数值账本</text>
+    <text x="368" y="296" class="mono" font-size="9.5" fill="#1D4ED8">flywheel.sqlite · Full Audit</text>
+    <line x1="336" y1="306" x2="534" y2="306" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="336" y="321" class="sans" font-size="10.8" fill="#475569">• 永久谱系审计，零静默丢弃序列</text>
+    <text x="336" y="337" class="sans" font-size="10.8" fill="#475569">• MAP-Elites 聚类冠军与父本池</text>
+
+    <!-- Card 2C: Shared Target Constructs -->
+    <rect x="326" y="364" width="218" height="88" rx="9" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.2" filter="url(#card-shadow)"/>
+    <text x="338" y="384" class="sans" font-size="12" font-weight="700" fill="#0F172A">共享靶点构型与 MSA 缓存</text>
+    <text x="338" y="399" class="mono" font-size="9.5" fill="#64748B">runs/_shared_targets/&lt;TARGET&gt;/</text>
+    <line x1="338" y1="408" x2="532" y2="408" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="338" y="424" class="sans" font-size="10.6" fill="#475569">• 7 靶点内容寻址 MSA + 官方残基范围</text>
+    <text x="338" y="440" class="sans" font-size="10.6" fill="#475569">• 表位热点 · 多聚体与糖链构象上下文</text>
+  </g>
+
+  <!-- ================= LANE 3: COMPUTE-HUB GPU POOL ================= -->
+  <g>
+    <rect x="594" y="88" width="286" height="378" rx="12" fill="#F2F9FA" stroke="#A5D8DD" stroke-width="1.2"/>
+    <circle cx="616" cy="112" r="11" fill="#0E7490"/>
+    <text x="616" y="116" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#FFFFFF">3</text>
+    <text x="634" y="112" class="sans" font-size="13" font-weight="700" fill="#1E293B">Compute-Hub GPU 算力池</text>
+    <text x="634" y="126" class="mono" font-size="9.5" font-weight="600" fill="#64748B" letter-spacing="0.06em">UNIFIED GPU LEASE &amp; EXECUTION</text>
+
+    <!-- Cluster resource bar -->
+    <rect x="608" y="138" width="258" height="22" rx="6" fill="#E0F2FE" stroke="#BAE6FD" stroke-width="1"/>
+    <text x="737" y="152.5" text-anchor="middle" class="mono" font-size="9.8" font-weight="600" fill="#0369A1">Global VRAM Leases · Cluster + Elastic Pool</text>
+
+    <!-- Sub-Card 3A: Generation & Optimization -->
+    <rect x="608" y="170" width="258" height="114" rx="9" fill="#FFFFFF" stroke="#7DD3FC" stroke-width="1.3" filter="url(#card-shadow)"/>
+    <rect x="618" y="180" width="28" height="20" rx="5" fill="#0E7490"/>
+    <text x="632" y="193.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#FFFFFF">3a</text>
+    <text x="654" y="194" class="sans" font-size="12.5" font-weight="700" fill="#0F172A">生成与双轨科学优化</text>
+    <line x1="618" y1="208" x2="856" y2="208" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="618" y="224" class="sans" font-size="10.8" fill="#334155"><tspan font-weight="700" fill="#0E7490">广筛</tspan> · 全新骨架 × 6–9 ProteinMPNN</text>
+    <text x="618" y="242" class="sans" font-size="10.8" fill="#334155"><tspan font-weight="700" fill="#0E7490">主轨 A</tspan> · RFD4 Partial Diffusion <tspan class="mono" font-size="9.8" fill="#0369A1">(t=0.03/0.05)</tspan></text>
+    <text x="618" y="260" class="sans" font-size="10.8" fill="#334155"><tspan font-weight="700" fill="#0E7490">辅轨 B</tspan> · PAE 引导 6-位点局部 CDR 进化</text>
+    <text x="618" y="275" class="mono" font-size="9.3" fill="#64748B">envs: protein.rfd4.v1 · protein.mpnn.v1</text>
+
+    <!-- Arrow 3A -> 3B -->
+    <line x1="737" y1="286" x2="737" y2="314" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+    <rect x="748" y="291" width="96" height="17" rx="4" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="0.8"/>
+    <text x="796" y="302.5" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#047857">候选序列 / 骨架</text>
+
+    <!-- Sub-Card 3B: Hermetic ESMFold2 Referee (LOCKED) -->
+    <rect x="608" y="318" width="258" height="134" rx="9" fill="#ECFDF5" stroke="#10B981" stroke-width="1.6" filter="url(#card-shadow)"/>
+    <rect x="618" y="328" width="28" height="20" rx="5" fill="#059669"/>
+    <text x="632" y="341.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#FFFFFF">3b</text>
+    <text x="654" y="342" class="sans" font-size="12.5" font-weight="700" fill="#064E3B">ESMFold2 官方裁判</text>
+    <!-- LOCKED pill -->
+    <rect x="796" y="328" width="60" height="20" rx="10" fill="#059669"/>
+    <text x="826" y="341.5" text-anchor="middle" class="mono" font-size="9" font-weight="700" fill="#FFFFFF">LOCKED</text>
+
+    <line x1="618" y1="356" x2="856" y2="356" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="618" y="373" class="mono" font-size="10.2" font-weight="600" fill="#065F46">fp32 folding + bf16 ESMC + full_msa</text>
+    <text x="618" y="391" class="sans" font-size="10.8" fill="#064E3B">• 官方主指标：<tspan class="mono" font-weight="700">Type==asym ipSAE_min</tspan></text>
+    <text x="618" y="409" class="sans" font-size="10.8" fill="#064E3B">• 多随机种子 <tspan class="mono" font-weight="700">5-Seed Worst Floor</tspan> 晋级</text>
+    <text x="618" y="427" class="sans" font-size="10.5" fill="#047857">• 客观裁判不可篡改（Hermetic Referee）</text>
+    <text x="618" y="443" class="mono" font-size="9.3" fill="#059669">env: protein.esmfold2.v1</text>
+  </g>
+
+  <!-- ================= LANE 4: DETERMINISTIC GATE & L0 STORAGE ================= -->
+  <g>
+    <rect x="914" y="88" width="262" height="378" rx="12" fill="#F2FBF7" stroke="#A7F3D0" stroke-width="1.2"/>
+    <circle cx="936" cy="112" r="11" fill="#047857"/>
+    <text x="936" y="116" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#FFFFFF">4</text>
+    <text x="954" y="112" class="sans" font-size="13" font-weight="700" fill="#1E293B">确定性门禁与资产沉淀</text>
+    <text x="954" y="126" class="mono" font-size="9.5" font-weight="600" fill="#64748B" letter-spacing="0.06em">FAIL-CLOSED GATE · L0 RETENTION</text>
+
+    <!-- Card 4A: G0-G3 Hard Gates -->
+    <rect x="928" y="140" width="234" height="148" rx="9" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.3" filter="url(#card-shadow)"/>
+    <text x="940" y="160" class="sans" font-size="12.5" font-weight="700" fill="#064E3B">G0–G3 确定性代码门禁</text>
+    <text x="940" y="174" class="mono" font-size="9.4" fill="#059669">Deterministic Python · Zero-LLM</text>
+    <line x1="940" y1="184" x2="1150" y2="184" stroke="#ECFDF5" stroke-width="1.2"/>
+
+    <rect x="940" y="193" width="26" height="17" rx="4" fill="#D1FAE5"/>
+    <text x="953" y="205" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#065F46">G0</text>
+    <text x="973" y="205" class="sans" font-size="10.8" fill="#334155">赛道长度与序列原创性校验</text>
+
+    <rect x="940" y="216" width="26" height="17" rx="4" fill="#D1FAE5"/>
+    <text x="953" y="228" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#065F46">G1</text>
+    <text x="973" y="228" class="sans" font-size="10.8" fill="#334155">单体折叠自洽与 pLDDT 阈值</text>
+
+    <rect x="940" y="239" width="26" height="17" rx="4" fill="#D1FAE5"/>
+    <text x="953" y="251" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#065F46">G2</text>
+    <text x="973" y="251" class="sans" font-size="10.8" fill="#334155">0-GPU ipSAE_min 复算 (&lt; 1e-5)</text>
+
+    <rect x="940" y="262" width="26" height="17" rx="4" fill="#D1FAE5"/>
+    <text x="953" y="274" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#065F46">G3</text>
+    <text x="973" y="274" class="sans" font-size="10.8" fill="#334155">多聚体组装与糖链无空间碰撞</text>
+
+    <!-- Arrow 4A -> 4B -->
+    <line x1="1045" y1="290" x2="1045" y2="314" stroke="#047857" stroke-width="1.6" marker-end="url(#arrow-emerald)"/>
+    <rect x="1056" y="294" width="84" height="16" rx="4" fill="#D1FAE5"/>
+    <text x="1098" y="305.5" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#065F46">L0 / Diag Sig</text>
+
+    <!-- Card 4B: 4-Tier Storage GC & Export -->
+    <rect x="928" y="318" width="234" height="134" rx="9" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1.2" filter="url(#card-shadow)"/>
+    <text x="940" y="338" class="sans" font-size="12.5" font-weight="700" fill="#0F172A">四级存储 GC 与资产导出</text>
+    <text x="940" y="352" class="mono" font-size="9.4" fill="#64748B">L0–L3 Lifecycle · 10G / 20G Guard</text>
+    <line x1="940" y1="362" x2="1150" y2="362" stroke="#F1F5F9" stroke-width="1"/>
+    <text x="940" y="378" class="sans" font-size="10.8" fill="#334155">• L0 精简留存：CIF + uint8 PAE</text>
+    <text x="940" y="395" class="sans" font-size="10.8" fill="#334155">• 10 GB 软 GC / 20 GB 硬熔断保护</text>
+    <text x="940" y="412" class="sans" font-size="10.8" fill="#334155">• 多样性簇 Top-20 竞赛级导出</text>
+    <text x="940" y="429" class="sans" font-size="10.8" fill="#92400E">• 失败签名提取 (NO_CONTACT / CLASH)</text>
+  </g>
+
+  <!-- ================= INTER-LANE FORWARD ARROWS ================= -->
+  <g>
+    <!-- Lane 1 (Pi) -> Lane 2 (Worker) -->
+    <path d="M 268 183 L 322 183" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="275" y="161" width="42" height="16" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="0.9"/>
+    <text x="296" y="172.5" text-anchor="middle" class="mono" font-size="9" font-weight="700" fill="#1D4ED8">MCP</text>
+
+    <!-- Lane 2 (Worker) -> Lane 3a (Gen/Opt) -->
+    <path d="M 544 190 C 570 190, 574 222, 604 222" stroke="#0E7490" stroke-width="2" marker-end="url(#arrow-teal)"/>
+    <rect x="556" y="198" width="40" height="16" rx="4" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="0.9"/>
+    <text x="576" y="209.5" text-anchor="middle" class="sans" font-size="9" font-weight="700" fill="#0E7490">生成</text>
+
+    <!-- Lane 2 (Worker) -> Lane 3b (Referee Eval) -->
+    <path d="M 544 214 C 574 214, 566 376, 604 376" stroke="#2563EB" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="556" y="294" width="40" height="16" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="0.9"/>
+    <text x="576" y="305.5" text-anchor="middle" class="sans" font-size="9" font-weight="700" fill="#2563EB">评价</text>
+
+    <!-- Lane 3b (ESMFold2) -> Lane 4A (G0-G3 Gate) -->
+    <path d="M 866 384 C 894 384, 892 214, 924 214" stroke="#059669" stroke-width="2.1" marker-end="url(#arrow-emerald)"/>
+    <rect x="875" y="286" width="40" height="24" rx="4" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="0.9"/>
+    <text x="895" y="296.5" text-anchor="middle" class="mono" font-size="8.5" font-weight="700" fill="#047857">CIF</text>
+    <text x="895" y="306.5" text-anchor="middle" class="mono" font-size="8.5" font-weight="700" fill="#047857">PAE</text>
+  </g>
+
+  <!-- ================= BOTTOM LAYER 5: VERIFIABLE RSI & MEMORY FEEDBACK ================= -->
+  <g>
+    <!-- RSI Container -->
+    <rect x="594" y="504" width="582" height="106" rx="12" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.3" filter="url(#card-shadow)"/>
+    <circle cx="616" cy="526" r="11" fill="#D97706"/>
+    <text x="616" y="530" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#FFFFFF">5</text>
+    <text x="634" y="527" class="sans" font-size="13" font-weight="700" fill="#78350F">多维数值自进化闭环（Verifiable Multi-Metric RSI）</text>
+    <text x="1162" y="527" text-anchor="end" class="mono" font-size="9.5" font-weight="600" fill="#B45309" letter-spacing="0.04em">SEPARATED FROM REFEREE</text>
+
+    <!-- Sub-box L3a -->
+    <rect x="608" y="542" width="272" height="56" rx="8" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.1"/>
+    <text x="620" y="560" class="sans" font-size="11.5" font-weight="700" fill="#92400E">L3a · 0-Token 在线自校准</text>
+    <text x="620" y="576" class="sans" font-size="10.3" fill="#475569">实测 VRAM 校准 · UCB1 重配 · 0.008 噪声带早停</text>
+    <text x="620" y="590" class="mono" font-size="9.2" fill="#B45309">Online every N ticks · zero LLM cost</text>
+
+    <!-- L3a -> L3b dashed trigger -->
+    <line x1="882" y1="570" x2="896" y2="570" stroke="#D97706" stroke-width="1.6" stroke-dasharray="3 2" marker-end="url(#arrow-amber)"/>
+
+    <!-- Sub-box L3b -->
+    <rect x="900" y="542" width="262" height="56" rx="8" fill="#FFFFFF" stroke="#FDE68A" stroke-width="1.1"/>
+    <text x="912" y="560" class="sans" font-size="11.5" font-weight="700" fill="#92400E">L3b · 隔离沙盒帕累托 A/B 进化</text>
+    <text x="912" y="576" class="sans" font-size="10.3" fill="#475569">结构越界触发 · git worktree · 单测 + 小批实跑</text>
+    <text x="912" y="590" class="mono" font-size="9.2" fill="#B45309">Gate A + Gate B Pareto merge only</text>
+
+    <!-- Drop-down arrow: Lane 4 -> Layer 5 RSI -->
+    <path d="M 1045 466 L 1045 500" stroke="#D97706" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-amber)"/>
+    <rect x="1055" y="474" width="114" height="18" rx="4" fill="#FFFFFF" stroke="#FDE68A" stroke-width="0.9"/>
+    <text x="1112" y="486" text-anchor="middle" class="sans" font-size="9.5" font-weight="600" fill="#92400E">实测分 · 显存 · 诊断签名</text>
+
+    <!-- Feedback Loop A: Layer 5 -> Lane 2 (Flywheel Calibration & Recipes) -->
+    <path d="M 594 540 L 444 540 Q 435 540 435 531 L 435 470" stroke="#D97706" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-amber)"/>
+    <rect x="330" y="500" width="212" height="22" rx="6" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="436" y="514.5" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#92400E">VRAM 校准 · UCB1 权重 · 优胜配方</text>
+
+    <!-- Feedback Loop B: Layer 5 -> Lane 1 (Horon Memory Distillation & Guardrails) -->
+    <path d="M 594 578 L 162 578 Q 153 578 153 569 L 153 470" stroke="#4F46E5" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-indigo)"/>
+    <rect x="174" y="566" width="268" height="22" rx="6" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1"/>
+    <text x="308" y="580.5" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#3730A3">失败签名 &amp; 实证增益 → 蒸馏新护栏与联想边</text>
+  </g>
+
+  <!-- ================= FIGURE FOOTNOTE ================= -->
+  <text x="26" y="638" class="sans" font-size="10.5" fill="#64748B">
+    <tspan font-weight="700" fill="#334155">Architecture Contract:</tspan> Numerical telemetry &amp; candidate lineage live in SQLite WAL; falsifiable guardrails &amp; associative recall live in Horon+SAG2(JEV); ESMFold2 evaluation remains strictly hermetic.
+  </text>
+</svg>

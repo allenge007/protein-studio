@@ -78,43 +78,11 @@
 
 ## 系统架构与科学闭环
 
-```mermaid
-flowchart LR
-  subgraph CP["控制面与认知核心 (Control Plane)"]
-    PI["Pi 原生主脑<br/>外部网关 + /model"]
-    SK["5 套科研 Skills<br/>10 个高内聚 MCP 工具"]
-    HR["Horon + SAG2-JEV<br/>tool_call 红石守卫 & 联想记忆"]
-    PI <--> SK
-    PI <--> HR
-  end
-
-  subgraph FW["Layer 1: 0-LLM 永不阻塞飞轮 (SQLite WAL)"]
-    WK["Flywheel Worker<br/>UCB1 调度 · 断点续传"]
-    L3A["L3a 0-Token RSI<br/>VRAM 校准 · MAP-Elites · 早停"]
-    L3B["L3b 沙盒 A/B 进化<br/>git worktree + 帕累托门禁"]
-    WK <--> L3A
-    L3A -.->|结构性越界触发| L3B
-  end
-
-  subgraph GPU["Compute-Hub GPU 算力池"]
-    GEN["生成与优化<br/>RFD4 微扰 · ProteinMPNN · CDR"]
-    REF["ESMFold2 官方裁判 (锁定)<br/>fp32 + full_msa + asym ipSAE_min"]
-  end
-
-  subgraph SINK["确定性门禁与资产沉淀"]
-    GATE["G0–G3 确定性代码门禁<br/>0-GPU ipSAE 复算 (< 1e-5)"]
-    GC["四级存储与 GC<br/>L0 精简留存 · 10G/20G 熔断"]
-    GATE --> GC
-  end
-
-  SK --> WK
-  WK --> GEN
-  GEN --> REF
-  WK --> REF
-  REF --> GATE
-  GC --> L3A
-  GATE -.->|失败诊断签名| HR
-```
+<div align="center">
+  <img src="docs/assets/architecture.svg" alt="Figure 1 — Protein Studio Pi-Native 自主蛋白质设计与多维自进化闭环架构" width="100%" />
+  <br />
+  <sub><strong>Figure 1 · 系统架构与闭环流</strong>：五层正交分工（① 控制面与可执行记忆 → ② 0-LLM 后台飞轮 → ③ Compute-Hub 统一 GPU 算力池：<code>3a</code> 生成优化 / <code>3b</code> 锁定官方裁判 → ④ G0–G3 确定性门禁与 L0 沉淀 → ⑤ 独立于裁判的 L3a/L3b 多维 RSI 反馈进化）。</sub>
+</div>
 
 ### 五条不可妥协的工程铁律
 
