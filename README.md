@@ -79,9 +79,9 @@
 ## 系统架构与科学闭环
 
 <div align="center">
-  <img src="docs/assets/architecture.svg" alt="Figure 1 — Protein Studio Pi-Native 自主蛋白质设计与多维自进化闭环架构" width="100%" />
+  <img src="docs/assets/architecture.svg" alt="Figure 1 — Protein Studio Pi-Native Autonomous Protein Design & Verifiable RSI Architecture" width="100%" />
   <br />
-  <sub><strong>Figure 1 · 系统架构与闭环流</strong>：五层正交分工（① 控制面与可执行记忆 → ② 0-LLM 后台飞轮 → ③ Compute-Hub 统一 GPU 算力池：<code>3a</code> 生成优化 / <code>3b</code> 锁定官方裁判 → ④ G0–G3 确定性门禁与 L0 沉淀 → ⑤ 独立于裁判的 L3a/L3b 多维 RSI 反馈进化）。</sub>
+  <sub><strong>Figure 1 · 系统总体架构</strong>：<strong>(a)</strong> Pi 原生主脑与 Horon 红石守卫/SAG2-JEV 记忆；<strong>(b)</strong> 0-LLM 飞轮驱动 Compute-Hub 统一 GPU 池（Track A RFD4+MPNN / Track B PAE-CDR → 锁定 ESMFold2 官方裁判）并经 G0–G3 门禁沉淀至 L0；<strong>(c)</strong> 独立于裁判的 L3a 在线校准与 L3b 沙盒帕累托自进化闭环。</sub>
 </div>
 
 ### 五条不可妥协的工程铁律
