@@ -659,15 +659,22 @@ export function MemoryView({
                               <strong>{rv.title}</strong>
                             </div>
                             <div className="review-item-actions">
-                              {rv.entity_type === "concept" && conceptIdByName.has(rv.entity_key) && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => focusNodeOnConstellation(conceptIdByName.get(rv.entity_key)!)}
-                                >
-                                  <span>定位星图 ↗</span>
-                                </Button>
-                              )}
+                              {rv.entity_type === "concept" && (() => {
+                                const targetCid =
+                                  (/^\d+$/.test(rv.entity_key) && conceptTitleById.has(Number(rv.entity_key))
+                                    ? Number(rv.entity_key)
+                                    : conceptIdByName.get(rv.entity_key) ??
+                                      (typeof rv.after?.name === "string" ? conceptIdByName.get(rv.after.name) : undefined));
+                                return targetCid != null ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => focusNodeOnConstellation(targetCid)}
+                                  >
+                                    <span>定位星图 ↗</span>
+                                  </Button>
+                                ) : null;
+                              })()}
                               {rv.wiki_ref && onOpenWiki && (
                                 <Button variant="ghost" size="sm" onClick={() => onOpenWiki(rv.wiki_ref!)}>
                                   <BookOpen size={13} />

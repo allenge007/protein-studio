@@ -45,12 +45,12 @@
 
 | 核心维度 | 设计理念与关键能力 |
 | :--- | :--- |
-| **Pi-Native 反转控制面** | 原生 `pi` 作为唯一 Agent 主脑，通过 **13 个高内聚 MCP 工具**、**5 套科学方法论 Skill** 与超薄扩展（`pi/extension.ts`）直接驱动确定性 Python 科学底座；模型路由与限流交由外部 LLM 网关 + 原生 `pi`（`/model`），零厂商绑定。 |
+| **Pi-Native 主脑与事件唤醒** | 原生 `pi` 作为唯一 Agent 主脑，通过 **13 个高内聚 MCP 工具**、**5 套科学方法论 Skill** 与超薄扩展（`pi/extension.ts`）驱动科学底座；配套 **事件驱动 Director Autopilot**（0-Token 水位闸门 + 单飞超时锁 + 冷却/日上限/`tokens_per_eval` 熔断），只在真实科学增量时唤醒，零盲目烧 Token。 |
 | **不可篡改客观裁判** | 锁定官方 `ESMFold2 (fp32 folding + bf16 ESMC) + full_msa + Type==asym ipSAE_min`；每条结果均执行 **零 GPU 独立复算**（误差 `< 1e-5`）与 **G0–G3 确定性代码门禁**，拒绝自然语言“口头核验”。 |
 | **六引擎统一科学优化** | `EngineRegistry` 统一纳管 **6 种设计模式**（`RFD4 De Novo + MPNN`、`RFD4 Partial Diffusion`、`PAE 引导 6-位点 CDR`、`BindCraft2 梯度幻觉`、`PPIFlow 流匹配`、`Interface Point Polish`）+ 工作守恒动态 `gen:eval` 槽位配比 + **5-Seed Worst Floor** 与 MAP-Elites Top-20 骨架多样性。 |
-| **Horon 神经反射与审阅提交** | 借鉴 [Horon](https://github.com/Dataojitori/horon) 红石逻辑电路，构建 `Sensor → Logic → Guard / Trigger` 可执行回路（拦截 OOM、锁死裁判、感知停滞并自动发射调研/切模型议程）；配套 **分级人类审阅提交（Review Commit & 1-Click Rollback）**，低风险可回滚、高杠杆必须人工批准。 |
+| **Horon 神经反射与 Post-Commit** | 借鉴 [Horon](https://github.com/Dataojitori/horon) 红石逻辑电路，构建 `Sensor → Logic → Guard / Trigger` 可执行回路；遵循原生 **乐观先行（Post-Commit + 1-Click Rollback）**——记忆节点、Wiki 与策略改动不阻塞、直接生效并留存基线快照，配套 GitHub 风格红绿行级 Diff 随时 Commit 或一键回滚（仅裁判红线与 L3b 源码合入保留预审）。 |
 | **Obsidian 无向量 SAG2-Wiki** | 100% 兼容 **Obsidian** 的 Markdown + `[[wikilinks]]` 科研知识库，沉淀靶点档案、文献综述、模型画像与 RSI 提案；零 Embedding / 零向量库，基于 **SQLite FTS5 BM25 隐式超图 + 双链反向链接 + JEV 多跳判别**，断网无缝回退 BM25。 |
-| **E0–E3 多层可验证 RSI** | **E1（L3a 0-Token + Horon 反射）**：实测 VRAM 自校准、引擎加权 UCB1、`≤ 0.008` 噪声带停臂与 `gen:eval` 动态平衡；**E2（议程驱动多模型试验）**：撞天花板时自动驱动调研与替代引擎试验；**E3（L3b DGM 沙盒档案）**：隔离 `git worktree` 过 Gate A + Gate B 帕累托实跑后进入人类 Review Commit 队列。 |
+| **E0–E3 多层可验证 RSI** | **E1（L3a 0-Token + Horon 反射）**：实测 VRAM 自校准、引擎加权 UCB1、`≤ 0.008` 噪声带停臂、真实 `tokens_per_eval` 统计与 `gen:eval` 动态平衡；**E2（Director 议程驱动试验）**：水位达标自动唤醒 `pi` 诊断短板靶点、写复盘并开新臂；**E3（L3b DGM 沙盒档案）**：隔离 `git worktree` 过 Gate A + Gate B 帕累托实跑后进入人类 Pre-Merge 审阅。 |
 | **0-LLM 永不阻塞飞轮** | 后台 Worker（`src/worker/`）与主脑完全解耦：即使所有 LLM 离线或限流，依旧基于单文件 SQLite WAL 持续派卡、断点续传（PID + 产物数对账）、四级磁盘 GC（10 GB 软回收 / 20 GB 硬熔断）并维持 E1 在线自校准。 |
 
 ---
@@ -83,6 +83,14 @@
   <sub><strong>原位焦点轨道（Focal Orbit）</strong>：聚焦 <code>#4 TFR1 防爆显存守卫</code>，左弧展示放行传感器 <code>#3 TFR1 卸载参数已确认</code> 与抑制边（<code>—|</code>），右弧连接下游诊断节点，右侧同步展开工具守卫与经验正文抽屉。</sub>
 </div>
 
+<br />
+
+<div align="center">
+  <img src="docs/assets/studio-horon-review.png" alt="Protein Studio — Horon Post-Commit 红绿行级 LCS Unified Diff 审阅队列" width="100%" />
+  <br />
+  <sub><strong>待审与提交（Horon Post-Commit + 1-Click Rollback）</strong>：Pi 自主沉淀的神经概念与策略变更直接生效并留存基线快照，以 GitHub 风格红绿行级 LCS Diff 呈现增量变化（支持 0-Diff 自动抵消、行内字符高亮、跳转星图与关联 Wiki 报告），随时 Commit 归档或一键回滚。</sub>
+</div>
+
 ### 3. 零向量库 Obsidian 科研知识库（SAG2-Wiki 多跳检索）
 
 内置 100% 兼容 **Obsidian** 的三栏科研知识库工作台（默认位于 Git 忽略的 `runs/vault/`，可在右上角设置绑定任意本地 Vault）：左侧为**递归可折叠文件树**（支持目录/标签即时筛选与模板折叠），中间内嵌 **`react-markdown` + `remark-gfm`** 渲染引擎（完整支持 GFM 表格、代码块与表内 `[[wikilinks]]` 跳转），右侧常驻**文档大纲（TOC）、反向链接与出链图谱**；全程**零 Embedding / 零向量库**，由 SQLite FTS5 BM25 隐式超图 + JEV Decisions API 驱动 1–3 跳证据链检索。
@@ -93,15 +101,15 @@
   <sub><strong>Obsidian SAG2-Wiki 三栏科研知识库</strong>：递归可折叠文件树 + 内嵌 GFM Markdown 表格与表内双链渲染 + 右侧文档大纲 / 反向链接 / 出链图谱，配合上方 1–3 跳无向量检索栏。</sub>
 </div>
 
-### 4. E1–E3 自进化控制台与 6 引擎 `EngineRegistry`
+### 4. E1–E3 自进化、Director Autopilot 审计与 6 引擎 `EngineRegistry`
 
-在同一视图中实时掌控 E1 在线遥测（GPU 有效占比、队列饥饿、单评价 Token 消耗、磁盘水位）、工作守恒动态 `gen:eval` 槽位配比滑条、**6 大生成/精修引擎实证画像表**（`RFD4 De Novo` / `RFD4 Partial` / `Local CDR` / `BindCraft2` / `PPIFlow` / `PointPolish`）、Horon 策略神经元研究议程与 DGM 沙盒演进档案库。
+在同一视图中实时掌控 E1 在线遥测（GPU 有效占比、队列饥饿、真实单评价 Token 消耗比、磁盘水位）、**自主科研主脑（Director Autopilot）事件唤醒闸门与全透明审计表**（触发原因、24h 预算/冷却水位、Token/耗时、实际产出与一句话科研结论，支持一键手动唤醒）、工作守恒动态 `gen:eval` 槽位配比、**6 大生成/精修引擎实证画像表**与 DGM 沙盒演进档案库。
 
 <div align="center">
-  <img src="docs/assets/studio-rsi-engines.png" alt="Protein Studio — E1-E3 自进化策略与 6 引擎 EngineRegistry" width="100%" />
+  <img src="docs/assets/studio-rsi-engines.png" alt="Protein Studio — Director Autopilot 审计、E1 遥测与动态 Gen:Eval 策略台" width="100%" />
 </div>
 
-> **个人配置与共享代码完全隔离**：看板右上角内置无密钥 **⚙️ 运行参数设置** 弹窗，可随时调整 Compute-Hub 地址、Worker 最大并发数、巡检间隔、Obsidian `wiki_vault_dir` 与 JEV 记忆开关，自动写入 Git 忽略的 `configs/local/settings.yaml` 并原样保留本机密钥引用。
+> **个人配置与共享代码完全隔离**：看板右上角内置无密钥 **⚙️ 运行参数设置** 弹窗，可随时热更新 Compute-Hub 地址、Worker 并发数、Obsidian `wiki_vault_dir`、JEV 召回以及 **Director Autopilot 开关、冷却分钟数、每日唤醒上限与新评价阈值**，自动写入 Git 忽略的 `configs/local/settings.yaml` 并原样保留本机密钥引用。
 
 ---
 
@@ -110,7 +118,7 @@
 <div align="center">
   <img src="docs/assets/architecture.svg" alt="Figure 1 — Protein Studio Pi-Native Autonomous Protein Design, Horon Neuro-Symbolic RSI & SAG2-Wiki Architecture" width="100%" />
   <br />
-  <sub><strong>Figure 1 · 系统总体架构</strong>：<strong>(a)</strong> Pi 原生主脑（5 Skills · 13 MCP）、Horon 神经符号回路（<code>Sensor → Guard / Trigger</code> + 分级 Review Commit）与零向量库 Obsidian SAG2-Wiki；<strong>(b)</strong> 0-LLM 飞轮按动态 <code>gen:eval</code> 配比驱动 Compute-Hub 统一 GPU 池（6 引擎 <code>EngineRegistry</code> → 锁定 ESMFold2 官方裁判）并经 G0–G3 门禁沉淀至 L0；<strong>(c)</strong> E1 在线生理反射、E2 议程驱动多模型试验与 E3 DGM 隔离沙盒（<code>Gate A + Gate B</code> 帕累托 → 人工 Review Commit）自进化闭环。</sub>
+  <sub><strong>Figure 1 · 系统总体架构</strong>：<strong>(a)</strong> 事件驱动 Pi 科研主脑（5 Skills · 13 MCP · 0-Token 水位唤醒与日预算护栏）、Horon 神经符号回路（<code>Sensor → Guard / Trigger</code> + 原生 Post-Commit / L3b Pre-Merge）与零向量库 Obsidian SAG2-Wiki；<strong>(b)</strong> 0-LLM 飞轮按动态 <code>gen:eval</code> 配比驱动 Compute-Hub 统一 GPU 池（6 引擎 <code>EngineRegistry</code> → 锁定 ESMFold2 官方裁判）并经 G0–G3 门禁沉淀至 L0；<strong>(c)</strong> E1 在线生理反射、E2 事件门控 Director 复盘与多模型试验、E3 DGM 隔离沙盒（<code>Gate A + Gate B</code> 帕累托 → 人工 Pre-Merge）自进化闭环。</sub>
 </div>
 
 ### 五条不可妥协的工程铁律
@@ -161,7 +169,7 @@ cp configs/settings.example.yaml configs/local/settings.yaml
 .venv/bin/python -m src.cli review list
 ```
 
-### 4. 三步启动完整科研闭环
+### 4. 启动完整自主科研闭环
 
 ```bash
 # 终端 1：启动 Protein Studio 实时 3D 看板 (http://127.0.0.1:8765/)
@@ -170,7 +178,13 @@ cp configs/settings.example.yaml configs/local/settings.yaml
 # 终端 2：启动 0-LLM 后台 GPU 飞轮（可先用 --max-cycles 1 试跑一轮）
 .venv/bin/python -m src.cli worker --daemon
 
-# 终端 3：启动原生 Pi 科研主脑（进入后用 /model 选模型，/research status 查看态势）
+# 终端 3（可选自动巡检）：启动事件驱动 Pi Director 守护进程（0-Token 水位监听，无科学增量不唤醒）
+.venv/bin/python -m src.cli director --daemon --interval-sec 120
+# 或查看闸门水位 / 手动跑单轮复盘：
+# .venv/bin/python -m src.cli director --status
+# .venv/bin/python -m src.cli director --once --force
+
+# 随时交互接管：直接启动原生 Pi 科研主脑（进入后用 /model 选模型，/research status 查看态势）
 pi
 ```
 
@@ -191,12 +205,13 @@ protein_design/
 │   ├── memory/             # Horon 红石逻辑电路（Sensor/Guard/Trigger）、Review Commit 与 SAG2(JEV/BM25) 两跳召回
 │   ├── wiki/               # Obsidian Markdown 科研知识库、FTS5 双链索引与无 Embedding SAG2-Wiki 多跳引擎
 │   ├── rsi/                # E1–E3 多层自进化（动态策略、Horon 生理反射、DGM 档案库与 git-worktree 帕累托沙盒）
+│   ├── director/           # 事件驱动 Pi 科研主脑唤醒器（0-Token 水位闸门、冷却/日上限/Token 熔断与全量审计）
 │   ├── worker/             # 0-LLM 后台保活、EngineRegistry 6 引擎注册与工作守恒 gen:eval 调度器
 │   ├── mcp_server/         # 零外部依赖 JSON-RPC 2.0 MCP Server（13 工具）
-│   └── dashboard/          # Protein Studio（React + Mol* 3D + Horon 图谱与 Review Commit + SAG2-Wiki + RSI 策略台）
+│   └── dashboard/          # Protein Studio（React + Mol* 3D + Horon 星图/红绿 Diff + 三栏 SAG2-Wiki + Director/RSI 策略台）
 ├── configs/                # 共享科学协议、Obsidian 初始模板（vault_template/）与种子目录（个人配置隔离在 configs/local/）
 ├── docs/                   # 权威架构设计文档与视觉资产
-└── tests/                  # 216+ Python 确定性单元测试 & Studio 前端测试
+└── tests/                  # 218+ Python 确定性单元测试 & Studio 前端测试
 ```
 
 ### 延伸阅读

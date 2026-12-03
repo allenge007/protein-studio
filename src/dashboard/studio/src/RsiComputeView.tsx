@@ -250,9 +250,11 @@ export function RsiComputeView({
       >
         {dirGate && (
           <div className="delivery-cost-pills" style={{ marginBottom: dirRuns.length ? 12 : 0 }}>
-            <span>
-              <Bot size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-              闸门状态: <b className="mono">{dirGate.should_wake ? `READY (${dirGate.trigger_reason})` : dirGate.block_reason || "IDLE"}</b>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <Bot size={12} />
+              <span>
+                闸门状态: <b className="mono">{dirGate.should_wake ? `READY (${dirGate.trigger_reason})` : dirGate.block_reason || "IDLE"}</b>
+              </span>
             </span>
             <span>
               24h 唤醒: <b className="mono">{dirGate.metrics.runs_24h} / {dirGate.metrics.max_runs_per_day}</b>
