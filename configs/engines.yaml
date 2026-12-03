@@ -1,0 +1,42 @@
+# Default design engine, refinement, L0 retention, and RSI parameters (mutable by L3b RSI behind Gate A + Gate B).
+partial_diffusion:
+  partial_fraction: 0.05
+  partial_fraction_profiles: [0.03, 0.05, 0.08]
+  count: 2
+  mpnn_count: 6
+  temperature: 0.15
+  recycle_strategy: thinking_medium
+  max_esmfold_candidates: 6
+  rfd4_vram_gb: 5.5
+
+local_cdr_evolve:
+  min_ipsae: 0.35
+  max_ipsae: 0.65
+  n_sites: 6
+  n_targeted: 3
+  n_explore: 1
+  keep_top: 2
+  max_rounds: 3
+
+breadth_screening:
+  mpnn_samples_per_backbone: 9
+  early_stop_unfolded_plddt: 72.0
+  promotion_top_k_5seed: 4
+  promote_min_ipsae: 0.55
+
+rsi_online:
+  vram_min_samples: 3
+  vram_margin_gb: 1.5
+  explore_share: 0.20
+  ucb_c: 0.8
+  cluster_cap_frac: 0.40
+  noise_band: 0.008
+  stagnant_limit: 2
+
+storage_gc:
+  min_ipsae_keep: 0.45
+  top_k_keep: 50
+  soft_disk_gb: 10.0
+  hard_disk_gb: 20.0
+  log_max_mb: 500
+  log_ttl_hours: 48

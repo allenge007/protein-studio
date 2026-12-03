@@ -1,0 +1,112 @@
+"""Unit and HTTP integration tests for the zero-orchestration vNext dashboard API."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import threading
+import urllib.request
+
+from src.core import FlywheelStore
+from src.dashboard import build_overview_payload, create_dashboard_server
+from src.dashboard.server import (
+    _resolve_under_runs,
+    build_candidate_detail,
+    build_candidates_payload,
+    build_memory_overview,
+)
+from src.memory import MemoryStore, bootstrap_protein_memory
+
+
+def test_dashboard_overview_candidates_memory_and_path_guard(tmp_path: Path):
+    fw_root = tmp_path / "runs/_flywheel"
+    store = FlywheelStore(fw_root / "flywheel.sqlite")
+    mem = MemoryStore(fw_root / "memory.sqlite")
+    bootstrap_protein_memory(mem)
+
+    store.upsert_target(
+        "EGFR",
+        molecule_type="VHH",
+        len_min=100,
+        len_max=150,
+        construct_sha256="x",
+        shared_dir=str(tmp_path),
+        ctrl_ipsae_min=0.3588,
+        calibrated_vram_gb=19.0,
+    )
+    store.create_arm("EGFR-partial-v8", target_id="EGFR", epitope_id="E1", engine_mode="PARTIAL_DIFFUSION", recipe={"count": 2})
+
+    good_asset = fw_root / "assets/EGFR/EGFR-seed-01/s42.cif"
+    good_asset.parent.mkdir(parents=True)
+    good_asset.write_text("data_test\n", encoding="utf-8")
+
+    store.record_candidate(
+        "EGFR-seed-01",
+        target_id="EGFR",
+        arm_id="EGFR-partial-v8",
+        parent_backbone_id="bb-1",
+        cluster_id="EGFR-C01",
+        sequence="QVQLVESGGGLVQAGGSLRLSCAAS" + "A" * 80 + "WGQGTLVTVSS",
+        t0_pass=True,
+        retention_tier="L0_KEEP",
+        cif_relpath="runs/_flywheel/assets/EGFR/EGFR-seed-01/s42.cif",
+    )
+    store.record_prediction(
+        "p-42",
+        candidate_id="EGFR-seed-01",
+        protocol_digest="digest",
+        seed=42,
+        tier="T2",
+        ipsae_min=0.58,
+        plddt_binder=88.5,
+    )
+
+    ov = build_overview_payload(tmp_path, store, mem)
+    assert ov["counts"]["candidates"] == 1
+    assert ov["memory"]["active_guards"] == 3
+    assert ov["targets"][0]["with_cif"] == 1
+    assert "storage_tiers" in ov and ov["storage_tiers"]["hard_gb"] == 20.0
+
+    cands = build_candidates_payload(store, "EGFR", limit=10)
+    assert len(cands) == 1 and cands[0]["has_cif"] is True and cands[0]["ipsae_best"] == 0.58
+
+    detail = build_candidate_detail(store, "EGFR-seed-01")
+    assert detail is not None and len(detail["predictions"]) == 1
+
+    mem_ov = build_memory_overview(tmp_path, mem)
+    assert mem_ov["counts"]["total"] == 9
+    assert len(mem_ov["transitions"]) == 12
+    assert len(mem_ov["inhibitions"]) == 2
+    assert "api_key" not in mem_ov["jev"]
+
+    # Asset path resolver strictly confines reads under runs/
+    outside = tmp_path / "secret.txt"
+    outside.write_text("nope", encoding="utf-8")
+    assert _resolve_under_runs(tmp_path, "runs/_flywheel/assets/EGFR/EGFR-seed-01/s42.cif") == good_asset.resolve()
+    assert _resolve_under_runs(tmp_path, "secret.txt") is None
+    assert _resolve_under_runs(tmp_path, "../secret.txt") is None
+
+
+def test_dashboard_http_routes_and_vendor_assets(tmp_path: Path):
+    fw_root = tmp_path / "runs/_flywheel"
+    store = FlywheelStore(fw_root / "flywheel.sqlite")
+    mem = MemoryStore(fw_root / "memory.sqlite")
+    bootstrap_protein_memory(mem)
+    store.upsert_target("TFR1", molecule_type="VHH", len_min=100, len_max=150, construct_sha256="x", shared_dir=str(tmp_path))
+
+    srv = create_dashboard_server(tmp_path, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        health = json.loads(urllib.request.urlopen(f"{base}/api/health", timeout=5).read().decode())
+        assert health["ok"] is True and health["vnext"] is True
+
+        rec = json.loads(urllib.request.urlopen(f"{base}/api/memory/recall?q=TFR1+OOM&offline=1", timeout=5).read().decode())
+        assert rec["engine"] == "bm25_fallback" and rec["hits"][0]["name"] == "guard_tfr1_oom_offload"
+
+        css = urllib.request.urlopen(f"{base}/vendor/molstar.css", timeout=5).read()
+        assert len(css) > 1000
+    finally:
+        srv.shutdown()
+        srv.server_close()

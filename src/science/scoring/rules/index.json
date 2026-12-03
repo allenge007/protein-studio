@@ -1,0 +1,28 @@
+{
+  "index_version": "official_rules_snapshots_v1",
+  "rule_version": "changjiang_official_novelty_v1",
+  "campaign": "changjiang_2026",
+  "note": "Byte-identical frozen copies of the organiser's retrieved rule documents, used as the provenance source for the additional official-scope novelty check. A snapshot is verified against the sha256 recorded here before its text is parsed; a digest mismatch or a missing novelty clause makes the check NOT_EVALUATED instead of falling back to remembered thresholds. The organiser's per-target reference libraries are not published, so comparisons remain bounded to the run's recorded known-binder blacklist.",
+  "snapshots": [
+    {
+      "document": "changjiang_2026_official-rules-2026-11-06.json",
+      "sha256": "3f1436b9b573e418ce9a336b9072c2a7da763d0f9fb36fd56e36d1344085dc52",
+      "source_url": "https://aiprotein.sjtu.edu.cn/api/pages/rules",
+      "retrieved_at": "2026-11-07T02:49:00+00:00",
+      "page_updated_at": "2026-11-06T15:36:33+08:00",
+      "origin": {
+        "run": "runs/changjiang_2026/TL1A/2026-11-07_02",
+        "path": "1_target_dossier/sources/official-rules-2026-11-06.json",
+        "dossier_claim_id": "C-004-official-minibinder-spec",
+        "recorded_sha256": "3f1436b9b573e418ce9a336b9072c2a7da763d0f9fb36fd56e36d1344085dc52",
+        "recorded_at": "2026-11-07T03:15:00+00:00"
+      },
+      "novelty_clauses": [
+        "覆盖总长度 > 90% 且一致性 = 100% 的视为重复序列（抗体仅比较 CDR 区）。",
+        "minibinder：与每个靶点的已知minibinder进行比对，比对区域覆盖总长度的至少 80%时，序列一致性须 ≤70%。",
+        "VHH：与每个靶点的已知VHH进行比对，比对区域覆盖CDR区域的至少 80%时，CDR序列一致性须 ≤70%。",
+        "VHH 的 CDR 界定：使用 ANARCII 按 IMGT 编号计算，确定 CDR1/CDR2/CDR3 区间。"
+      ]
+    }
+  ]
+}

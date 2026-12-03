@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protein-design-agent"
+version = "0.9.0"
+description = "Pi-native autonomous protein-design research agent with Horon+SAG2(JEV) memory and verifiable RSI"
+requires-python = ">=3.11"
+dependencies = [
+  "PyYAML>=6,<7",
+  "numpy>=1.26,<3",
+  "pyarrow>=17,<24",
+  "requests>=2.32,<3",
+  "gemmi>=0.6.7,<0.8",
+  "biopython>=1.84,<2",
+  "packaging>=24,<27",
+]
+
+[project.scripts]
+pdesign = "src.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+metrics = ["DockQ @ git+https://github.com/nrontsis/DockQ.git@ba4df5adaad7c77fd60851d0b7b05f2b77061ba2"]
+
+[tool.setuptools.packages.find]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

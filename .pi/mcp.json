@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "protein-design": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "src.mcp_server"],
+      "description": "Protein design flywheel status, MAP-Elites, deterministic verification, Horon+SAG2(JEV) memory, and RSI sandbox tools"
+    }
+  }
+}

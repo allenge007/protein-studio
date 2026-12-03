@@ -1,0 +1,18 @@
+{
+  "source": "https://huggingface.co/api/models/nvidia/RFD4-Proteina?blobs=true",
+  "revision": "cf31b93509df5af854c7f6ad704f5c83c77c0698",
+  "artifacts": [
+    {
+      "path": "config.json",
+      "url": "https://huggingface.co/nvidia/RFD4-Proteina/resolve/cf31b93509df5af854c7f6ad704f5c83c77c0698/config.json",
+      "sha256": "154ea927ab8005b7eac2d047a792147fb4606ab4878e496aa8414b6b40dad368",
+      "size_bytes": 7270
+    },
+    {
+      "path": "model.safetensors",
+      "url": "https://huggingface.co/nvidia/RFD4-Proteina/resolve/cf31b93509df5af854c7f6ad704f5c83c77c0698/model.safetensors",
+      "sha256": "5b549dd61adb2f6c6b5cb95bda13f40f5e31556b4e6c755edc0ca6f011c68fb0",
+      "size_bytes": 1742660596
+    }
+  ]
+}

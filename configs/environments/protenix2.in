@@ -1,0 +1,20 @@
+# Inference-only environment for source 85767b811c40ed46e73a9b39519cf6bfca8701ba.
+# Install the pinned source with --no-deps; notebook/training/custom-kernel dependencies are excluded.
+# Native triangle/layernorm, prebuilt CCD caches; real inference validation is pending weights.
+torch==2.7.1+cu126
+numpy==2.4.1
+scipy>=1.9.0
+ml_collections==1.1.0
+tqdm==4.67.1
+pandas==2.3.1
+PyYAML==6.0.2
+rdkit==2025.9.3
+biopython==1.85
+biotite==1.4.0
+fair-esm==2.0.0
+scikit-learn==1.7.1
+optree==0.17.0
+networkx>=3.4.2
+requests
+setuptools
+wheel

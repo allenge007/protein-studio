@@ -1,0 +1,477 @@
+{
+  "retrieved": "2026-11-12",
+  "components": [
+    {
+      "name": "animated-sidebar",
+      "url": "https://beui.dev/r/animated-sidebar.json",
+      "sha256": "8caa33b9ebf26d07ff9a5273003e943b8e526c31cca19f6bed7ba1a7ab5dc95e",
+      "files": [
+        "components/motion/animated-sidebar.tsx",
+        "components/motion/shared-layout-bg.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "combobox",
+      "url": "https://beui.dev/r/combobox.json",
+      "sha256": "1b98f87944ddf7d3405d98b32f94c8f8e1d0c68b87d609d735aee49c04d25d34",
+      "files": [
+        "components/motion/combobox.tsx",
+        "components/motion/combobox/content.tsx",
+        "components/motion/combobox/context.tsx",
+        "components/motion/combobox/list.tsx",
+        "components/motion/combobox/messages.ts",
+        "components/motion/combobox/trigger.tsx",
+        "components/motion/popover-position.ts",
+        "lib/utils.ts",
+        "components/motion/combobox/use-active-option.ts",
+        "lib/i18n.tsx",
+        "lib/ease.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "select",
+      "url": "https://beui.dev/r/select.json",
+      "sha256": "8912457fa297af106e2f09245405ad540b91f80255009a66113234e05002e3ca",
+      "files": [
+        "components/motion/select.tsx",
+        "lib/ease.ts",
+        "lib/hooks/use-listbox.ts",
+        "lib/utils.ts",
+        "lib/hooks/use-on-open.ts",
+        "lib/hooks/use-row-cursor.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "multi-select",
+      "url": "https://beui.dev/r/multi-select.json",
+      "sha256": "ac7af81ceee2702bacbd9d403e76ea82da8036d39add7f2a30715b55a861d72c",
+      "files": [
+        "components/motion/multi-select/index.tsx",
+        "components/motion/multi-select/context.tsx",
+        "components/motion/multi-select/trigger.tsx",
+        "components/motion/multi-select/content.tsx",
+        "components/motion/multi-select/list.tsx",
+        "components/motion/multi-select/messages.ts",
+        "components/motion/combobox/use-active-option.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts",
+        "lib/ease.ts",
+        "components/motion/popover-position.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "collapsible",
+      "url": "https://beui.dev/r/collapsible.json",
+      "sha256": "04d98f62611e43e29af4cfe24809de3f919e9d77cb81e45d67961dfb54aa1ea6",
+      "files": [
+        "components/motion/collapsible.tsx",
+        "lib/ease.ts",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "sortable-stack",
+      "url": "https://beui.dev/r/sortable-stack.json",
+      "sha256": "1a9dd8f99bf9abf9bc9810c6e5da5774b81381219f8f8119b9b0d3145e96d827",
+      "files": [
+        "components/motion/sortable-list.tsx",
+        "components/motion/sortable-stack.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "table",
+      "url": "https://beui.dev/r/table.json",
+      "sha256": "c0a600e2e5d6136ad5f148ce2a2e6d80a93ca9296e648e388b825e527ece5be9",
+      "files": [
+        "components/motion/table/index.tsx",
+        "components/motion/table/editable-cell.tsx",
+        "components/motion/table/messages.ts",
+        "components/motion/table/row-handle.tsx",
+        "components/motion/table/skeleton-rows.tsx",
+        "components/motion/table/table-header.tsx",
+        "components/motion/table/types.ts",
+        "components/motion/table/use-column-reorder.ts",
+        "components/motion/table/use-column-resize.ts",
+        "components/motion/table/use-column-sort.ts",
+        "components/motion/table/use-row-selection.ts",
+        "components/motion/table/utils.ts",
+        "components/motion/checkbox.tsx",
+        "lib/i18n.tsx",
+        "lib/utils.ts",
+        "components/motion/table/table-menu.tsx",
+        "lib/ease.ts",
+        "lib/touch.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "pagination",
+      "url": "https://beui.dev/r/pagination.json",
+      "sha256": "29d88305105c342fdaadb6ea4608a3756d3419855e027e2d8ebbff8d7cc4b5ed",
+      "files": [
+        "components/motion/pagination.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/presence-gate.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "tabs",
+      "url": "https://beui.dev/r/tabs.json",
+      "sha256": "cb48f98864a6761e13ac32d891e247d394fb0896a1b4367a2340a231ff8b5048",
+      "files": [
+        "components/motion/tabs.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "button-base",
+      "url": "https://beui.dev/r/button-base.json",
+      "sha256": "df763266ea29d0b1ec35b164316cf9f4c0f2f2d03fd277e90cf1e9277f13a513",
+      "files": [
+        "components/motion/button/base.tsx",
+        "lib/ease.ts",
+        "lib/hooks/use-hover-capable.ts",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "switch",
+      "url": "https://beui.dev/r/switch.json",
+      "sha256": "daf0fdc7aed157ff59b0e326aa06d20376afb2e2633afcda431ea0d281461bf1",
+      "files": [
+        "components/motion/switch.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "input",
+      "url": "https://beui.dev/r/input.json",
+      "sha256": "fc1b4eca4fc3a91042ba3fd96edb148ff3ec8e15b539005da6afe4a3babf0273",
+      "files": [
+        "components/motion/input.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "tooltip",
+      "url": "https://beui.dev/r/tooltip.json",
+      "sha256": "d04e145996fe9a900f17e320a8b3c60e3af5ea00822414c7dd30a52fa611ea1b",
+      "files": [
+        "components/motion/tooltip.tsx",
+        "components/motion/tooltip/grace.ts",
+        "components/motion/tooltip/positioner.tsx",
+        "components/motion/tooltip/use-position.ts",
+        "components/motion/tooltip-surface.tsx",
+        "lib/hooks/use-dismiss.ts",
+        "lib/hooks/use-hover-gesture.ts",
+        "lib/hooks/use-tap-gesture.ts",
+        "lib/utils.ts",
+        "lib/ease.ts",
+        "lib/touch.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "popover",
+      "url": "https://beui.dev/r/popover.json",
+      "sha256": "922b4e5659cc439689c9be85a3e000128e6b91ffbd9abc9177c86319c18248b5",
+      "files": [
+        "components/motion/popover.tsx",
+        "components/motion/popover-position.ts",
+        "lib/hooks/use-dismiss.ts",
+        "lib/hooks/use-hover-gesture.ts",
+        "lib/hooks/use-tap-gesture.ts",
+        "lib/utils.ts",
+        "lib/touch.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "morphing-modal",
+      "url": "https://beui.dev/r/morphing-modal.json",
+      "sha256": "ba7c2ce1186acd372c5f3c95297ceaa04586053be307af724834fb30a77bc817",
+      "files": [
+        "components/motion/morphing-modal.tsx",
+        "lib/ease.ts",
+        "lib/hooks/use-focus-trap.ts",
+        "lib/i18n.tsx",
+        "lib/presence-gate.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "drawer",
+      "url": "https://beui.dev/r/drawer.json",
+      "sha256": "4a5f3d3f9c8f3eb64fc1567901745b98347b3c658c32dca94908091c093cea12",
+      "files": [
+        "components/motion/drawer.tsx",
+        "lib/ease.ts",
+        "lib/hooks/use-focus-trap.ts",
+        "lib/i18n.tsx",
+        "lib/presence-gate.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "animated-toast-stack",
+      "url": "https://beui.dev/r/animated-toast-stack.json",
+      "sha256": "1c1704b8ae10da744313927347ea7c8f24e6b5cdbcbb424d88278bbbb70b5a0d",
+      "files": [
+        "components/motion/animated-toast-stack.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "alert",
+      "url": "https://beui.dev/r/alert.json",
+      "sha256": "53bbee74ab13f13e2d699f55a08e08e87a05c74e869617be728baffb13bb98c9",
+      "files": [
+        "components/motion/alert.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/presence-gate.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "message",
+      "url": "https://beui.dev/r/message.json",
+      "sha256": "3fca8f1f9f0e006f0f49f26881bdec5068a1fc08d4bcaff6b56fc21085cb33f3",
+      "files": [
+        "components/agents/message.tsx",
+        "components/agents/message-bubble.tsx",
+        "components/agents/message-context.tsx",
+        "components/agents/message-scroller.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts",
+        "components/motion/preview-rail.tsx",
+        "lib/hooks/use-dismiss.ts",
+        "lib/hooks/use-hover-gesture.ts",
+        "lib/hooks/use-tap-gesture.ts",
+        "lib/touch.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "message-scroller",
+      "url": "https://beui.dev/r/message-scroller.json",
+      "sha256": "ec366a035fcf21cae113bd7087aa171ab519319dc0c4aee2390c9e4244c57aa7",
+      "files": [
+        "components/agents/message-scroller.tsx",
+        "components/motion/preview-rail.tsx",
+        "lib/i18n.tsx",
+        "lib/utils.ts",
+        "lib/ease.ts",
+        "lib/hooks/use-dismiss.ts",
+        "lib/hooks/use-hover-gesture.ts",
+        "lib/hooks/use-tap-gesture.ts",
+        "lib/touch.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "prompt-input",
+      "url": "https://beui.dev/r/prompt-input.json",
+      "sha256": "d34ea8febf95e7b25c607f3975b72eaf22b1a16c9ac6ba24c506316c3f94bb55",
+      "files": [
+        "components/agents/prompt-input.tsx",
+        "components/motion/button/index.tsx",
+        "components/motion/popover-morph.tsx",
+        "components/motion/select.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts",
+        "components/motion/button/base.tsx",
+        "components/motion/button/magnetic.tsx",
+        "components/motion/button/metallic.tsx",
+        "components/motion/button/stateful.tsx",
+        "components/motion/popover-position.ts",
+        "lib/focusable.ts",
+        "lib/hooks/use-listbox.ts",
+        "lib/hooks/use-hover-capable.ts",
+        "components/motion/magnetic.tsx",
+        "lib/hooks/use-on-open.ts",
+        "lib/hooks/use-row-cursor.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "approval-card",
+      "url": "https://beui.dev/r/approval-card.json",
+      "sha256": "7feabdaba691cb9ac7b5e28ff61a3f9d30b6e4020e672ccd6697e026fadfc8c0",
+      "files": [
+        "components/agents/approval-card/index.tsx",
+        "components/agents/approval-card/types.ts",
+        "components/agents/approval-card/messages.ts",
+        "components/agents/agent-disclosure.tsx",
+        "components/motion/action-swap-roll.tsx",
+        "components/motion/button/index.tsx",
+        "components/motion/checkbox.tsx",
+        "components/motion/input.tsx",
+        "components/motion/radio.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts",
+        "components/motion/action-swap.tsx",
+        "components/motion/button/base.tsx",
+        "components/motion/button/magnetic.tsx",
+        "components/motion/button/metallic.tsx",
+        "components/motion/button/stateful.tsx",
+        "lib/hooks/use-hover-capable.ts",
+        "components/motion/magnetic.tsx"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "timeline",
+      "url": "https://beui.dev/r/timeline.json",
+      "sha256": "a1a5a09d2e84fc5533249827e4903953e7ea50954f33cbb7a32de80902cdb3b2",
+      "files": [
+        "components/motion/timeline.tsx",
+        "lib/i18n.tsx",
+        "lib/touch.ts",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "funnel-chart",
+      "url": "https://beui.dev/r/funnel-chart.json",
+      "sha256": "d593d05ea731814b4a8ea2d40f171eb77fb45d5706a1475bb7851f89d4d15efa",
+      "files": [
+        "components/charts/funnel-chart.tsx",
+        "components/charts/funnel-chart/model.ts",
+        "components/motion/number-ticker.tsx",
+        "components/motion/tooltip.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts",
+        "components/motion/tooltip/grace.ts",
+        "components/motion/tooltip/positioner.tsx",
+        "components/motion/tooltip/use-position.ts",
+        "components/motion/tooltip-surface.tsx",
+        "lib/hooks/use-dismiss.ts",
+        "lib/hooks/use-hover-gesture.ts",
+        "lib/hooks/use-tap-gesture.ts",
+        "lib/touch.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "sparkline",
+      "url": "https://beui.dev/r/sparkline.json",
+      "sha256": "6627b6f1c65a42b5a73a14336769b9ece741a7dd0c233f1c59194ce6bb8d304d",
+      "files": [
+        "components/charts/sparkline.tsx",
+        "components/charts/xy/inspector.tsx",
+        "components/charts/xy/messages.ts",
+        "components/charts/xy/path.ts",
+        "components/charts/xy/use-points.ts",
+        "components/charts/xy/use-width.ts",
+        "components/motion/number-ticker.tsx",
+        "lib/ease.ts",
+        "lib/hooks/use-hover-capable.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "status-bar",
+      "url": "https://beui.dev/r/status-bar.json",
+      "sha256": "79496c821f78cdf3af9e71dcb34b262fbd3c4b183bc40465d96e49e4ff8f3152",
+      "files": [
+        "components/charts/status-bar.tsx",
+        "components/charts/status-bar/context.ts",
+        "components/charts/status-bar/legend.tsx",
+        "components/charts/status-bar/messages.ts",
+        "components/charts/status-bar/plot.tsx",
+        "components/charts/status-bar/tooltip.tsx",
+        "lib/utils.ts",
+        "lib/hooks/use-hover-capable.ts",
+        "lib/i18n.tsx",
+        "lib/ease.ts",
+        "components/motion/tooltip.tsx",
+        "components/motion/tooltip/grace.ts",
+        "components/motion/tooltip/positioner.tsx",
+        "components/motion/tooltip/use-position.ts",
+        "components/motion/tooltip-surface.tsx",
+        "lib/hooks/use-dismiss.ts",
+        "lib/hooks/use-hover-gesture.ts",
+        "lib/hooks/use-tap-gesture.ts",
+        "lib/touch.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "card",
+      "url": "https://beui.dev/r/card.json",
+      "sha256": "f8bc67e6a8ff2104e35d96e1d390b411a992f1279f1d9e89ccb906328e0672e3",
+      "files": [
+        "components/motion/card.tsx",
+        "lib/ease.ts",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "animated-badge",
+      "url": "https://beui.dev/r/animated-badge.json",
+      "sha256": "afb7ffd7f4f57536af0fb860c76d475959ad08fa71f873dbdd146e1d45868401",
+      "files": [
+        "components/motion/animated-badge.tsx",
+        "lib/ease.ts",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    },
+    {
+      "name": "loader",
+      "url": "https://beui.dev/r/loader.json",
+      "sha256": "41c87937335de3e29b5488b5a06dfa1ebaad7c34cf72d7a5f616dc0f2f8c8406",
+      "files": [
+        "components/motion/loader.tsx",
+        "lib/ease.ts",
+        "lib/i18n.tsx",
+        "lib/utils.ts"
+      ],
+      "registryDependencies": []
+    }
+  ],
+  "dependencies": [
+    "@floating-ui/dom",
+    "@tanstack/react-virtual",
+    "clsx",
+    "lucide-react",
+    "motion",
+    "tailwind-merge"
+  ]
+}

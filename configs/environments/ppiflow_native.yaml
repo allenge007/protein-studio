@@ -1,0 +1,42 @@
+validation_status: validated_gpu_smoke
+validation_scope: >-
+  De novo binder (2 replicates on IL7RA 193-res target crop, 37.15s, 1886 MiB peak job VRAM),
+  de novo nanobody (2 replicates on TNFR1 141-res target crop + stripped 7eow_caplacizumab.pdb, 35.13s,
+  1414 MiB peak job VRAM, 0.159 A FR CA RMSD), binder_partial (start_t=0.7, 2 replicates, 19.08s,
+  1322 MiB peak job VRAM), and nanobody_partial (start_t=0.7, 2 replicates, 26.50s, 1414 MiB peak
+  job VRAM) across RTX 3090 GPUs; verified CUDA LayerNorm + shared NFS visibility across
+  rtai-node-1, rtai-node-2, rtai-node-3, rtai-node-94, and rtai-node-95.
+python: '3.11.18'
+torch: '2.6.0+cu124'
+source:
+  repository: https://github.com/Mingchenchen/PPIFlow
+  commit: 607fda727983082eee7bcf8238122c3bc8d1db69
+weights:
+  repository: https://drive.google.com/drive/folders/1BcIBUL2yq1gOchHfN68-AcZK3hiMAMVN
+  files:
+    binder.ckpt:
+      size_bytes: 279336286
+      sha256: 20f686225a19e1964b72a684d23f3bbcb3187171251571c578a0e1015f3489dc
+    nanobody.ckpt:
+      size_bytes: 279776093
+      sha256: 5a7cc669bab6482b1951a36a719ea5683c2ae4e736958532b4a14caa97c2f4a6
+measured_resources:
+  binder_2rep_wall_time_sec: 37.149
+  binder_peak_job_vram_mb: 1886
+  nanobody_2rep_wall_time_sec: 35.131
+  nanobody_peak_job_vram_mb: 1414
+  nanobody_framework_ca_rmsd_A: [0.1588, 0.1590]
+  binder_partial_2rep_wall_time_sec: 19.075
+  binder_partial_peak_job_vram_mb: 1322
+  nanobody_partial_2rep_wall_time_sec: 26.504
+  nanobody_partial_peak_job_vram_mb: 1414
+  validated_nodes:
+    - rtai-node-1
+    - rtai-node-2
+    - rtai-node-3
+    - rtai-node-94
+    - rtai-node-95
+notes:
+  - Lean isolated venv on RTAI GLIBC 2.31 without nvcc, torch-scatter C++ extensions, deepspeed, AF3Score, or Rosetta.
+  - remote_runner.py provides a pure-PyTorch FusedLayerNorm (torch.nn.LayerNorm) and torch_scatter.scatter_add shim so weights load strictly without JIT CUDA compilation.
+  - VHH targets flatten onto chain C while CDR-stripped HLT frameworks use chain A to avoid _merge_pdb_files chain collisions.

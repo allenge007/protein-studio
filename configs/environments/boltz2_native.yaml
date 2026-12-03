@@ -1,0 +1,25 @@
+validation_status: validated_upstream_example
+validation_scope: Two-chain 228-residue GPU example, one sample, 200 steps; campaign-scale memory and scientific quality remain to be measured.
+python: '3.11'
+torch: '2.6.0+cu124'
+source:
+  repository: https://github.com/jwohlwend/boltz
+  commit: cb04aeccdd480fd4db707f0bbafde538397fa2ac
+  version: 2.2.1
+inference:
+  recycling_steps: 3
+  sampling_steps: 200
+  diffusion_samples: 1
+  max_parallel_samples: 1
+  step_scale: 1.5
+  max_msa_seqs: 8192
+numerical_mode:
+  precision: bf16-mixed
+  float32_matmul_precision: highest
+  kernels: false
+  seed_scope: per_prediction
+  featurization_seed: 42
+notes:
+  - Protein-only reference adapter; target cached MSA, binder query-only, no templates or affinity property prediction.
+  - A batch shares one loaded model; the adapter resets prediction RNG at each recorded input.
+  - Token mapping is captured from actual model batch features, not inferred from YAML chain order.

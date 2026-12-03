@@ -1,0 +1,262 @@
+"""Unified CLI entrypoint (`pdesign` / `python -m src.cli`) for the Pi-native protein design agent."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import signal
+import time
+from typing import Any
+
+from src.compute import build_compute_backend
+from src.core import FlywheelStore, configure_ring_logger, enforce_disk_quota, load_local_settings
+from src.memory import (
+    MemoryStore,
+    bootstrap_protein_memory,
+    evaluate_tool_guard,
+    load_jev_config,
+    process_sensor_event,
+    recall_sag2,
+)
+from src.rsi import evaluate_offline_rsi_triggers, run_online_rsi_cycle
+from src.worker import DualEngineWorkGenerator, FlywheelRunner, RunnerConfig, make_official_esmfold2_digest_fn
+
+
+def build_status_summary(project: Path, store: FlywheelStore, mem: MemoryStore) -> dict[str, Any]:
+    targets = store.query_all(
+        """
+        SELECT t.target_id, t.molecule_type, t.calibrated_vram_gb, t.ctrl_ipsae_min,
+               (SELECT MAX(p.ipsae_min) FROM predictions p JOIN candidates c ON p.candidate_id=c.candidate_id WHERE c.target_id=t.target_id) AS best_single,
+               (SELECT MAX(mn) FROM (SELECT MIN(p.ipsae_min) AS mn, COUNT(*) AS ns FROM predictions p JOIN candidates c ON p.candidate_id=c.candidate_id WHERE c.target_id=t.target_id AND p.ipsae_min IS NOT NULL GROUP BY c.candidate_id HAVING ns>=3)) AS best_floor,
+               (SELECT COUNT(*) FROM arms a WHERE a.target_id=t.target_id AND a.status='ACTIVE') AS active_arms,
+               (SELECT COUNT(*) FROM candidates c WHERE c.target_id=t.target_id) AS candidates
+        FROM targets t ORDER BY COALESCE(best_floor, best_single, 0.0) DESC, t.target_id
+        """
+    )
+    for t in targets:
+        best = t.get("best_floor") or t.get("best_single")
+        ctrl = t.get("ctrl_ipsae_min")
+        t["best_single"] = round(float(t["best_single"]), 4) if t.get("best_single") is not None else None
+        t["best_floor"] = round(float(t["best_floor"]), 4) if t.get("best_floor") is not None else None
+        t["ctrl_ratio"] = round(float(best) / float(ctrl), 3) if (best and ctrl) else None
+    counts = {
+        "candidates": store.query_all("SELECT COUNT(*) AS n FROM candidates")[0]["n"],
+        "l0_keep": store.query_all("SELECT COUNT(*) AS n FROM candidates WHERE retention_tier='L0_KEEP'")[0]["n"],
+        "predictions": store.query_all("SELECT COUNT(*) AS n FROM predictions")[0]["n"],
+        "active_arms": store.query_all("SELECT COUNT(*) AS n FROM arms WHERE status='ACTIVE'")[0]["n"],
+        "queued_jobs": store.query_all("SELECT COUNT(*) AS n FROM gpu_jobs WHERE status='QUEUED'")[0]["n"],
+        "running_jobs": store.query_all("SELECT COUNT(*) AS n FROM gpu_jobs WHERE status='RUNNING'")[0]["n"],
+        "succeeded_jobs": store.query_all("SELECT COUNT(*) AS n FROM gpu_jobs WHERE status='SUCCEEDED'")[0]["n"],
+        "failed_jobs": store.query_all("SELECT COUNT(*) AS n FROM gpu_jobs WHERE status='FAILED'")[0]["n"],
+    }
+    return {
+        "project": str(project),
+        "counts": counts,
+        "disk_hold": store.get_flag("disk_hold", {"active": False}),
+        "targets": targets,
+        "memory": mem.overview()["counts"],
+        "offline_rsi_triggers": evaluate_offline_rsi_triggers(store),
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="pdesign", description="Pi-native Protein Design Autonomous Research CLI")
+    p.add_argument("--project", type=Path, default=Path.cwd())
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Show compact 7-target research, queue, and Horon memory status")
+
+    el = sub.add_parser("elites", help="Show MAP-Elites cluster leaders for a target")
+    el.add_argument("target_id")
+    el.add_argument("--limit", type=int, default=20)
+
+    imps = sub.add_parser("import-seeds", help="Import standardized seed catalog into flywheel.sqlite")
+    imps.add_argument("--csv", type=Path, required=True)
+    imps.add_argument("--predictions-json", type=Path, default=None)
+    imps.add_argument("--no-enqueue-unscored", action="store_true")
+    imps.add_argument("--batch-size", type=int, default=6)
+    imps.add_argument("--reset", action="store_true")
+
+    wk = sub.add_parser("worker", help="Run zero-LLM background GPU flywheel worker")
+    wk.add_argument("--dry-run", action="store_true")
+    wk.add_argument("--max-cycles", type=int, default=1)
+    wk.add_argument("--interval-sec", type=float, default=None)
+    wk.add_argument("--max-concurrent", type=int, default=None)
+    wk.add_argument("--rsi-every", type=int, default=8)
+    wk.add_argument("--daemon", action="store_true")
+
+    rs = sub.add_parser("rsi", help="Run online RSI step or check offline RSI triggers")
+    rs.add_argument("action", choices=["online", "triggers"])
+
+    mem_p = sub.add_parser("memory", help="Operate Horon executable memory & SAG2(JEV) recall")
+    mem_sub = mem_p.add_subparsers(dest="mem_cmd", required=True)
+    mem_sub.add_parser("bootstrap")
+    mem_sub.add_parser("status")
+    mem_rec = mem_sub.add_parser("recall")
+    mem_rec.add_argument("query")
+    mem_rec.add_argument("--tag", default=None)
+    mem_rec.add_argument("--target", default=None)
+    mem_rec.add_argument("--limit", type=int, default=6)
+    mem_rec.add_argument("--offline", action="store_true")
+    mem_rd = mem_sub.add_parser("read")
+    mem_rd.add_argument("names", nargs="+")
+    mem_gd = mem_sub.add_parser("guard")
+    mem_gd.add_argument("tool")
+    mem_gd.add_argument("args_json")
+    mem_sn = mem_sub.add_parser("sense")
+    mem_sn.add_argument("event_type", choices=["user_message", "tool_call", "tool_result", "eval_settled"])
+    mem_sn.add_argument("payload")
+    mem_sn.add_argument("--tool", default=None)
+    mem_sn.add_argument("--offline", action="store_true")
+
+    sub.add_parser("gc", help="Enforce 4-tier disk quota (10 GB soft / 20 GB hard)")
+
+    dash = sub.add_parser("dashboard", help="Serve lightweight read-only Flywheel + Memory dashboard")
+    dash.add_argument("--host", default="127.0.0.1")
+    dash.add_argument("--port", type=int, default=8765)
+
+    sub.add_parser("mcp", help="Run stdlib JSON-RPC 2.0 MCP stdio server for Pi / agents")
+
+    args = p.parse_args(argv)
+    project = args.project.resolve()
+    root = project / "runs/_flywheel"
+    db_path = root / "flywheel.sqlite"
+    mem_path = root / "memory.sqlite"
+
+    if args.cmd == "import-seeds" and args.reset:
+        for suffix in ("", "-wal", "-shm"):
+            fp = Path(str(db_path) + suffix)
+            if fp.exists():
+                fp.unlink()
+
+    if args.cmd == "mcp":
+        from src.mcp_server import run_stdio_server
+        run_stdio_server(project)
+        return
+
+    store = FlywheelStore(db_path)
+    mem = MemoryStore(mem_path)
+
+    if args.cmd == "status":
+        print(json.dumps(build_status_summary(project, store, mem), indent=2, ensure_ascii=False))
+    elif args.cmd == "elites":
+        print(json.dumps(store.map_elites_grid(args.target_id.upper(), limit_clusters=args.limit), indent=2, ensure_ascii=False))
+    elif args.cmd == "import-seeds":
+        shared_root = project / "runs/_shared_targets"
+        preds = json.loads(args.predictions_json.read_text(encoding="utf-8")) if args.predictions_json and args.predictions_json.is_file() else None
+        digest_fn = make_official_esmfold2_digest_fn(project, shared_root)
+        res = store.import_seed_catalog(
+            args.csv.resolve(),
+            shared_root=shared_root,
+            predictions_by_seed_id=preds,
+            protocol_digest_fn=digest_fn,
+            enqueue_unscored=not args.no_enqueue_unscored,
+            batch_size=args.batch_size,
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.cmd == "gc":
+        print(json.dumps(enforce_disk_quota(root, store), indent=2, ensure_ascii=False))
+    elif args.cmd == "rsi":
+        if args.action == "online":
+            print(json.dumps(run_online_rsi_cycle(store, root_dir=root, memory_store=mem), indent=2, ensure_ascii=False))
+        else:
+            print(json.dumps(evaluate_offline_rsi_triggers(store), indent=2, ensure_ascii=False))
+    elif args.cmd == "memory":
+        if args.mem_cmd == "bootstrap":
+            print(json.dumps(bootstrap_protein_memory(mem), indent=2, ensure_ascii=False))
+        elif args.mem_cmd == "status":
+            print(json.dumps(mem.overview(), indent=2, ensure_ascii=False))
+        elif args.mem_cmd == "recall":
+            jcfg = load_jev_config(project)
+            res = recall_sag2(
+                mem,
+                args.query,
+                tag=args.tag,
+                target_id=args.target.upper() if args.target else None,
+                limit=args.limit,
+                offline=args.offline,
+                jev_cfg=jcfg,
+            )
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        elif args.mem_cmd == "read":
+            print(json.dumps(mem.read_concepts(args.names), indent=2, ensure_ascii=False))
+        elif args.mem_cmd == "guard":
+            try:
+                parsed = json.loads(args.args_json)
+            except json.JSONDecodeError:
+                parsed = args.args_json
+            print(json.dumps(evaluate_tool_guard(mem, args.tool, parsed), indent=2, ensure_ascii=False))
+        elif args.mem_cmd == "sense":
+            jcfg = load_jev_config(project)
+            lit = process_sensor_event(mem, args.event_type, args.payload, tool_name=args.tool, jev_cfg=jcfg, use_jev=not args.offline)
+            print(json.dumps({"lit": lit}, indent=2, ensure_ascii=False))
+    elif args.cmd == "dashboard":
+        from src.dashboard import create_dashboard_server
+        srv = create_dashboard_server(project, host=args.host, port=args.port)
+        print(f"Serving Protein Design Dashboard on http://{args.host}:{args.port} (lite: /lite)", flush=True)
+        srv.serve_forever()
+    elif args.cmd == "worker":
+        logger = configure_ring_logger(root / "logs", "worker")
+        local_cfg = load_local_settings(project)
+        eff_max_concurrent = (
+            int(args.max_concurrent)
+            if args.max_concurrent is not None
+            else int(local_cfg["worker"]["max_concurrent"])
+        )
+        eff_interval_sec = (
+            float(args.interval_sec)
+            if args.interval_sec is not None
+            else float(local_cfg["worker"]["interval_sec"])
+        )
+        backend = build_compute_backend(project, store)
+        generator = DualEngineWorkGenerator(project_root=project)
+        runner = FlywheelRunner(
+            store,
+            backend,
+            generator=generator,
+            config=RunnerConfig(root_dir=root, max_concurrent=eff_max_concurrent),
+        )
+        reconcile = runner.reconcile_on_startup()
+        if args.dry_run:
+            res = runner.tick(dry_run=True)
+            print(json.dumps({"reconcile": reconcile, "tick": res}, indent=2, ensure_ascii=False))
+            return
+
+        stop_flag = False
+
+        def _stop(_sig, _frame):
+            nonlocal stop_flag
+            stop_flag = True
+
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+
+        cycle = 0
+        max_cycles = 0 if args.daemon else int(args.max_cycles)
+        print(json.dumps({"startup_reconcile": reconcile}, ensure_ascii=False), flush=True)
+        while not stop_flag:
+            cycle += 1
+            try:
+                tick_res = runner.tick()
+                print(json.dumps({"cycle": cycle, **tick_res}, ensure_ascii=False), flush=True)
+                if args.rsi_every > 0 and (cycle % args.rsi_every == 0 or tick_res.get("settled", 0) > 0):
+                    rsi_res = run_online_rsi_cycle(store, root_dir=root, memory_store=mem)
+                    print(json.dumps({"cycle": cycle, "rsi": rsi_res}, ensure_ascii=False), flush=True)
+            except Exception as exc:
+                logger.error("worker cycle %d failed: %s", cycle, exc, exc_info=True)
+                print(json.dumps({"cycle": cycle, "error": str(exc)}, ensure_ascii=False), flush=True)
+            if max_cycles > 0 and cycle >= max_cycles:
+                break
+            if not args.daemon:
+                rem_arms = store.query_all("SELECT 1 FROM arms WHERE status='ACTIVE' LIMIT 1")
+                rem_jobs = store.query_all("SELECT 1 FROM gpu_jobs WHERE status IN ('QUEUED','RUNNING') LIMIT 1")
+                if not rem_arms and not rem_jobs:
+                    break
+            sleep_left = max(1.0, float(eff_interval_sec))
+            while sleep_left > 0.0 and not stop_flag:
+                time.sleep(min(1.0, sleep_left))
+                sleep_left -= 1.0
+
+
+if __name__ == "__main__":
+    main()

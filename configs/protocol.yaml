@@ -1,0 +1,62 @@
+# Locked official evaluation protocol & track rules (Hermetic Referee).
+campaign: changjiang_2026
+scoring:
+  model: esmfold2_full
+  variant: full_msa
+  folding_precision: float32
+  esmc_precision: bfloat16
+  ipsae_pae_cutoff_A: 10.0
+  ipsae_direction: asym_min
+  recompute_delta_max: 1.0e-5
+  noise_band_ipsae: 0.008
+  clash_heavy_atom_distance_A: 1.5
+  stability_seeds: [42, 43, 44, 45, 46]
+
+targets:
+  EGFR:
+    molecule_type: VHH
+    len_min: 100
+    len_max: 150
+    ctrl_ipsae_min: 0.3588
+    default_vram_gb: 19.0
+  TNFA:
+    molecule_type: VHH
+    len_min: 100
+    len_max: 150
+    ctrl_ipsae_min: 0.5368
+    default_vram_gb: 17.0
+  GLP1R:
+    molecule_type: VHH
+    len_min: 100
+    len_max: 150
+    ctrl_ipsae_min: 0.3490
+    default_vram_gb: 20.5
+  TFR1:
+    molecule_type: VHH
+    len_min: 100
+    len_max: 150
+    ctrl_ipsae_min: 0.1489
+    default_vram_gb: 21.5
+  TNFR1:
+    molecule_type: VHH
+    len_min: 100
+    len_max: 150
+    ctrl_ipsae_min: 0.6761
+    default_vram_gb: 17.0
+  TL1A:
+    molecule_type: minibinder
+    len_min: 40
+    len_max: 100
+    ctrl_ipsae_min: 0.5238
+    default_vram_gb: 17.5
+  IL7RA:
+    molecule_type: minibinder
+    len_min: 40
+    len_max: 100
+    ctrl_ipsae_min: 0.5000
+    default_vram_gb: 17.0
+
+immutable_referee_paths:
+  - src/science/scoring/esmfold2_runner.py
+  - src/science/scoring/metrics.py
+  - src/science/gate/submit_gate.py

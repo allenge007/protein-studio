@@ -1,0 +1,9 @@
+{
+  "provenance": "Official Protenix common resource URLs; complete downloads hashed on RTAI on 2026-11-04. Checkpoint access is separate and remains blocked.",
+  "artifacts": [
+    {"path": "common/components.cif", "url": "https://protenix.tos-cn-beijing.volces.com/common/components.cif", "size_bytes": 490777362, "sha256": "bb31ae5cf6c8bc669924313077cb4231ee5ffefd3a20118cd14f3ec89f8bb6a5"},
+    {"path": "common/components.cif.rdkit_mol.pkl", "url": "https://protenix.tos-cn-beijing.volces.com/common/components.cif.rdkit_mol.pkl", "size_bytes": 142498117, "sha256": "d1cfb71f5993a3ebea7c47877022d7f597bbfbaf86e28a4770e957da6c50cd35"},
+    {"path": "common/clusters-by-entity-40.txt", "url": "https://protenix.tos-cn-beijing.volces.com/common/clusters-by-entity-40.txt", "size_bytes": 21699572, "sha256": "1ab4af905e75b382eda8dec59917dc3608bee0729e36b9e71baf860bbe86850c"},
+    {"path": "common/obsolete_release_date.csv", "url": "https://protenix.tos-cn-beijing.volces.com/common/obsolete_release_date.csv", "size_bytes": 134716, "sha256": "a4f3f63ac5d7eebd78b07995cc669b9eccd6f5d8813c9492c9df02868893cf33"}
+  ]
+}

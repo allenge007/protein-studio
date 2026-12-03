@@ -1,0 +1,34 @@
+# Native reference inference; no CUDA 13 optimized kit or accelerator extensions.
+validation_status: validated_upstream_examples
+validation_scope: Fast and Full, 76-residue ubiquitin and 171-residue G3/L5 complex; Full complex uses target-only MSA; not campaign calibration.
+python: '3.12'
+torch: '2.6.0+cu124'
+precision: {fold: float32, esmc: bfloat16}
+kernel_backend: null
+sources:
+  esm:
+    repository: https://github.com/Biohub/esm
+    commit: 26b0bc2b771e3e419ea74f445a5f35cc094a1509
+  transformers:
+    repository: https://github.com/huggingface/transformers
+    commit: ef32577f55da19a4989cd7b22e004dc43a4998cb
+  dockq:
+    repository: https://github.com/nrontsis/DockQ
+    commit: ba4df5adaad7c77fd60851d0b7b05f2b77061ba2
+locks:
+  python: esmfold2_conda_artifacts.json
+  packages: esmfold2_pip_artifacts.json
+  weights: esmfold2_artifacts.json
+inference:
+  # Explicit upstream reference defaults; scientific changes require a new protocol identity.
+  num_loops: 20
+  num_sampling_steps: 200
+  num_diffusion_samples: 1
+  msa_max_depth: 1024
+  lm_dropout: 0.3
+  msa_column_mask_rate: 0.1
+  chunk_size: 64
+notes:
+  - Install pinned sources with --no-deps after the locked binary dependencies.
+  - Full and Fast have distinct checkpoints and share pinned ESMC weights.
+  - PyTorch 2.6 meets package metadata; CUDA execution and memory limits require validation.

@@ -1,0 +1,13 @@
+# Legacy template for SAG2-JEV Decisions API (prefer configs/local/settings.yaml).
+# Never commit personal API keys or private URLs to Git.
+enabled: true
+# Option A: Point to an existing local .env file exporting DECISIONS_BASE_URL / DECISIONS_MODEL / DECISIONS_API_KEY
+env_file: ""
+# Option B: Direct overrides (ignored when env vars DECISIONS_* are explicitly set)
+base_url: ""
+model: "typesafe/jev-preview"
+protocol: "auto"   # auto | decisions | gemini | openai_chat
+timeout_sec: 15.0
+max_hop1_candidates: 40
+max_hop2_candidates: 12
+hop2_seed_threshold: 0.50

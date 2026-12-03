@@ -1,0 +1,100 @@
+# Shared screening policy. Campaign specifies final scientific protocol.
+metrics:
+  ipsae_pae_cutoff_A: 10.0
+  ipsae_target_aggregation: best_pair_min
+  clash_heavy_atom_distance_A: 1.5
+  max_alignment_rmsd_A_for_clash_rejection: 2.0
+  glycan_coverage_default: unknown
+  reference_mapping: same_author_context_v2
+  # These geometric checks do not calibrate soft confidence or affinity thresholds.
+funnel_tiers:
+  tier_0_cpu_prefilter:
+    enforce_format_and_track_rules: true
+    report_sequence_risks: true
+    calibrated_soft_thresholds: {}
+    mpnn_score_meaning: backbone_compatibility
+  tier_1_fast_screen:
+    monomer_model: esmfold2_fast
+    cofold_model: esmfold2_fast
+    seeds: [42]
+    use_cropped_design_view: true
+    check_full_assembly_and_glycans: true
+    promotion:
+      quality_diversity_fraction: 0.9
+      borderline_fraction: 0.1
+    calibrated_soft_thresholds:
+      t1_to_t2_promotion:
+        enabled: true
+        calibration_source: changjiang_2026_3172_paired_t1_t2_2026-11-22
+        min_t1_ipsae: 0.30
+        min_t1_sc_dockq: 0.25
+        top_k_floor_per_batch: 1
+        max_per_backbone: 1
+        high_score_override_t1_ipsae: 0.55
+        max_per_backbone_high_score: 2
+        exploration_sample_fraction: 0.0
+        require_t1_assembly_pass: false
+        prefer_t1_assembly_pass: true
+        max_per_backbone_assembly_fail: 1
+  tier_2_contest_review:
+    protocol: campaign
+    cluster_by: [epitope_id, parent_backbone_id]
+    max_representatives_per_cluster: 2
+  tier_2_stability:
+    enabled: true
+    model: esmfold2_full
+    extra_seeds: [43, 44, 45, 46]
+    min_t2_ipsae: 0.65
+    min_floor_t2_ipsae: 0.60
+    top_k_floor_per_run: 0
+    max_candidates_per_run: 2
+    require_t2_gate_pass: true
+    pass_threshold_ipsae: 0.50
+  tier_3_crosscheck:
+    # Default independent structural crosscheck; Protenix v2 is opt-in after weight validation.
+    models: [boltz_2]
+    seeds: [42]
+    min_contest_score: 0.65
+    max_fraction_of_finalists: 0.2
+    rounding: ceil
+    canary_max_per_target: 1
+    additional_seeds_require_reason: true
+calibration:
+  first_valid_batch_cheap_and_final: true
+  measure_peak_memory_and_elapsed: true
+ranking:
+  primary: campaign_aligned
+  retain_diversity: true
+  internal_zscore_weights: {ipsae: 4.0, sc_dockq: 1.0}
+  max_export: 20
+  stability_std_penalty: 0.15
+  high_score_aux_ranking:
+    enabled: true
+    min_contest_score: 0.45
+    aux_packing_weight: 0.02
+prediction_cache:
+  reuse_identical_protocol: true
+  distinguish_variant_and_optimization: true
+flywheel_v8:
+  mpnn_samples_per_backbone: 9
+  noise_band_ipsae: 0.008
+  promotion_top_k_for_5seed: 4
+  early_stop_unfolded_plddt: 72.0
+  direct_official_s42_targets: [IL7RA, TNFR1, GLP1R, TNFA, TL1A, EGFR]
+  local_cdr_evolve:
+    min_ipsae: 0.35
+    max_ipsae: 0.65
+    editable_sites: 6
+    targeted_variants_per_parent: 3
+    explore_variants_per_parent: 1
+    keep_top: 2
+    max_rounds: 3
+  l0_retention:
+    min_ipsae: 0.45
+    top_k_per_target: 50
+    keep_cluster_reps: true
+  disk_quota:
+    soft_gb: 10.0
+    hard_gb: 20.0
+    log_max_mb: 500
+    log_ttl_hours: 48

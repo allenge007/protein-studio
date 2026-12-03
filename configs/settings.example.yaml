@@ -1,0 +1,21 @@
+# Sanitized template for local runtime settings (copy to configs/local/settings.yaml, Git-ignored).
+# Main agent model selection, gateway routing, and rate limiting are managed externally by your LLM gateway + native `pi` (/model).
+# Everything here has safe local defaults, so this file is entirely optional.
+
+compute_hub_url: "http://127.0.0.1:8771"
+# Optional local path to compute-hub auth token (never exposed by the dashboard API)
+compute_hub_token_file: ""
+project_id: "protein_design"
+
+worker:
+  max_concurrent: 4
+  interval_sec: 15.0
+
+memory_jev:
+  enabled: true
+  # Decisions / OpenAI-compatible gateway URL (leave empty to use local zero-dependency BM25 recall)
+  base_url: ""
+  model: "typesafe/jev-preview"
+  # Optional local dotenv file exporting DECISIONS_BASE_URL / DECISIONS_MODEL / DECISIONS_API_KEY
+  # (kept strictly local; never exposed or overwritten by the dashboard settings API).
+  env_file: ""

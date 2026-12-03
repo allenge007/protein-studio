@@ -1,0 +1,41 @@
+# 可共享的科学执行环境声明；实际解释器、镜像、节点及权重目录由本地映射提供。
+# 本文件不配置 Pi 的语言模型或网关；实际部署值由本地映射覆盖。
+# 未配置计算后端表示尚未准备，不自动切换为 mock。
+default_mode: null
+
+environments:
+  env_prepare:
+    description: "控制面、证据检索、结构处理、CPU 初筛与报告"
+    device: cpu
+    python_bin: null  # 未覆盖时使用启动控制器的 sys.executable。
+  env_rfantibody:
+    adapter: rfantibody
+    device: cuda
+  env_rfdiffusion:
+    adapter: rfdiffusion
+    device: cuda
+  env_rfd4:
+    adapter: rfd4_proteina
+    device: cuda
+  env_bindcraft2:
+    adapter: bindcraft2
+    device: cuda
+  env_ppiflow:
+    adapter: ppiflow
+    device: cuda
+  env_proteinmpnn:
+    adapter: proteinmpnn
+    device: cuda
+  env_esmfold2_fast:
+    adapter: esmfold2_fast
+    device: cuda
+  env_esmfold2_full:
+    adapter: esmfold2_full
+    device: cuda
+  env_protenix:
+    # 未来可选适配器；默认 T3 不使用，不要求部署其未公开权重。
+    adapter: protenix_v2
+    device: cuda
+  env_boltz:
+    adapter: boltz_2
+    device: cuda

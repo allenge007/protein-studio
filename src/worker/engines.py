@@ -1,0 +1,1051 @@
+"""Real SSH cluster compute backend & dual-engine work generator for Flywheel v8."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import math
+from pathlib import Path
+import re
+import shlex
+import shutil
+import tarfile
+from typing import Any
+import uuid
+
+import gemmi
+import numpy as np
+import yaml
+
+import src.compute.ssh_cluster as cm
+from src.science.generators.local_cdr_evolve import (
+    generate_round_variants,
+    is_eligible_for_local_cdr_evolve,
+    select_editable_cdr_sites,
+)
+from src.science.generators.rfd4 import (
+    prepare_rfd4_partial_complex,
+    resolve_vhh_cdr_positions,
+    validate_partial_fraction,
+)
+from src.science.scoring.diagnostics import dequantize_pae_u8
+from src.science.scoring.jobs import recommended_full_memory_options
+from src.science.scoring.metrics import interface_confidence
+from src.science.scoring.protocol import file_digest, make_protocol, msa_digest
+from src.core.store import FlywheelStore
+
+_AA20 = set("ACDEFGHIKLMNPQRSTVWY")
+_VHH_FR1_PREFIXES = ("QVQL", "EVQL", "DVQL", "QITL", "QQQL")
+_NGLYC_RE = re.compile(r"N[^P][ST]")
+
+
+def parse_fasta_records(text: str) -> list[tuple[str, str]]:
+    records: list[tuple[str, str]] = []
+    header: str | None = None
+    chunks: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            if header is not None:
+                records.append((header, "".join(chunks).strip()))
+            header = line[1:].strip()
+            chunks = []
+        else:
+            chunks.append(line)
+    if header is not None:
+        records.append((header, "".join(chunks).strip()))
+    return records
+
+
+def run_t0_checks(
+    sequence: str,
+    *,
+    molecule_type: str,
+    len_min: int,
+    len_max: int,
+    expected_fw_positions: list[int] | None = None,
+    expected_fw_seq: str | None = None,
+) -> tuple[bool, list[str]]:
+    """Deterministic zero-GPU T0 gate (length, alphabet, VHH motifs,Cys, framework lock, N-glyc)."""
+    seq = sequence.strip().upper()
+    reasons: list[str] = []
+    if not (int(len_min) <= len(seq) <= int(len_max)):
+        reasons.append(f"LENGTH_OUT_OF_RANGE:{len(seq)}")
+    if not seq or set(seq) - _AA20:
+        reasons.append("NON_CANONICAL_AA")
+    if molecule_type.upper() == "VHH":
+        if not seq.startswith(_VHH_FR1_PREFIXES):
+            reasons.append("BAD_VHH_FR1")
+        if not re.search(r"WG.G", seq[max(0, len(seq) - 16):]):
+            reasons.append("BAD_VHH_FR4_WGG")
+        if seq.count("C") < 2:
+            reasons.append("LOW_CYS_COUNT")
+        if expected_fw_positions and expected_fw_seq is not None:
+            actual_fw = "".join(
+                seq[p - 1] for p in expected_fw_positions if 1 <= p <= len(seq)
+            )
+            if actual_fw != expected_fw_seq:
+                reasons.append("VHH_FRAMEWORK_MUTATED")
+    if _NGLYC_RE.search(seq):
+        reasons.append("NGLYC_MOTIF")
+    return (len(reasons) == 0), reasons
+
+
+def _load_pae_plddt_and_tokens(
+    cif_path: Path,
+    conf_path: Path,
+    token_map_path: Path | None = None,
+    target_chains_hint: list[str] | None = None,
+) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]], list[dict[str, Any]]]:
+    with np.load(conf_path, allow_pickle=False) as d:
+        if "pae_q" in d and "pae_step" in d:
+            pae, plddt = dequantize_pae_u8(conf_path)
+        else:
+            pae = np.asarray(d["pae"], dtype=np.float32)
+            plddt = np.asarray(d["plddt"], dtype=np.float32)
+
+    if token_map_path and token_map_path.is_file():
+        tokens = json.loads(token_map_path.read_text(encoding="utf-8"))
+        chain_ids = []
+        for t in tokens:
+            cid = str(t["chain_id"])
+            if cid not in chain_ids:
+                chain_ids.append(cid)
+    else:
+        st = gemmi.read_structure(str(cif_path))
+        tokens = []
+        chain_ids = []
+        idx = 0
+        for ch in st[0]:
+            res = [r for r in ch if r.het_flag == "A" and r.find_atom("CA", "*") is not None]
+            if not res:
+                continue
+            chain_ids.append(ch.name)
+            for r in res:
+                tokens.append({
+                    "token_index": idx,
+                    "chain_id": ch.name,
+                    "residue_position": int(r.seqid.num),
+                    "residue_name": r.name,
+                })
+                idx += 1
+
+    if target_chains_hint:
+        tset = set(target_chains_hint)
+        chains = [{"id": cid, "role": "target" if cid in tset else "binder"} for cid in chain_ids]
+    else:
+        chains = [{"id": cid, "role": "binder" if cid == chain_ids[-1] else "target"} for cid in chain_ids]
+    return pae, plddt, tokens, chains
+
+
+def _esmfold2_weight_digest(project_root: Path, variant: str) -> tuple[str, dict[str, Any]]:
+    recipe = yaml.safe_load((project_root / "configs/environments/esmfold2_native.yaml").read_text())
+    wlock = json.loads((project_root / "configs/environments/esmfold2_artifacts.json").read_text())
+    fast = variant == "fast"
+    prefix = "biohub--ESMFold2-Fast/" if fast else "biohub--ESMFold2/"
+    selected = [
+        a for a in wlock["artifacts"]
+        if a["path"].startswith("biohub--ESMC-6B/") or a["path"].endswith("/ccd.pkl") or a["path"].startswith(prefix)
+    ]
+    raw = json.dumps({a["path"]: a["sha256"] for a in selected}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest(), recipe
+
+
+def make_official_esmfold2_digest_fn(project_root: Path, shared_root: Path):
+    """Build a cached callback computing the exact official ESMFold2 cache_key for (target_id, seq, seed)."""
+    project_root = Path(project_root).resolve()
+    shared_root = Path(shared_root).resolve()
+    runner_src = project_root / "src/science/scoring/esmfold2_runner.py"
+    if not runner_src.is_file() or not (project_root / "configs/environments/esmfold2_native.yaml").is_file():
+        return lambda _tid, _seq, _seed: "esmfold2_full_official_v1"
+
+    weight_digest, recipe = _esmfold2_weight_digest(project_root, "full_msa")
+    params = {k: v for k, v in recipe["inference"].items() if k != "chunk_size"}
+    version = {"sources": recipe["sources"], "adapter_sha256": file_digest(runner_src)}
+    target_cache: dict[str, list[dict[str, Any]] | None] = {}
+
+    def _load_target_chains(tid: str) -> list[dict[str, Any]] | None:
+        if tid in target_cache:
+            return target_cache[tid]
+        sdir = shared_root / tid
+        tjson = sdir / "target_input.json"
+        if not tjson.is_file():
+            target_cache[tid] = None
+            return None
+        target_input = json.loads(tjson.read_text(encoding="utf-8"))
+        r0, r1 = int(target_input["residue_range"][0]), int(target_input["residue_range"][1])
+        tchains = []
+        for ch in target_input["chains"]:
+            msa_rel = str(ch["msa"])
+            msa_src = sdir / msa_rel
+            if not msa_src.is_file():
+                target_cache[tid] = None
+                return None
+            tchains.append({
+                "role": "target",
+                "source_chain": ch["id"],
+                "sequence": ch["sequence"],
+                "residue_positions": list(range(r0, r1 + 1)),
+                "msa": Path(msa_rel).name,
+                "msa_digest": msa_digest(msa_src),
+            })
+        target_cache[tid] = tchains
+        return tchains
+
+    def _compute(tid: str, sequence: str, seed: int) -> str:
+        tchains = _load_target_chains(tid)
+        if not tchains:
+            return "esmfold2_full_official_v1"
+        seq = sequence.strip().upper()
+        chains = tchains + [{"role": "binder", "sequence": seq}]
+        chains = [{**c, "id": chr(65 + i)} for i, c in enumerate(chains)]
+        max_aa = sum(len(c["sequence"]) for c in chains)
+        mem_opts = recommended_full_memory_options(max_aa)
+        numerical: dict[str, Any] = {
+            "precision": recipe["precision"],
+            "kernel_backend": recipe["kernel_backend"],
+            "chunk_size": recipe["inference"]["chunk_size"],
+            "torch": recipe["torch"],
+        }
+        if mem_opts["esmc_offload"]:
+            numerical["esmc_offload"] = True
+        if mem_opts["triangle_early_release"]:
+            numerical["triangle_memory_mode"] = "stock_early_release_v1"
+        if mem_opts["caller_release"]:
+            numerical["full_loop_release"] = "release_dead_caller_locals_v2"
+        if mem_opts["lm_pair_offload"]:
+            numerical["lm_pair_storage"] = "cpu_per_loop_v1"
+        p_seed = make_protocol(
+            model="esmfold2_full",
+            model_version=version,
+            weight_digest=weight_digest,
+            variant="full_msa",
+            optimization_mode="off",
+            chains=chains,
+            target_scope="campaign_full",
+            seed=int(seed),
+            parameters=params,
+            numerical_mode=numerical,
+        )
+        return str(p_seed["cache_key"])
+
+    return _compute
+
+
+def _upload_directory(cluster_cfg: dict[str, Any], host: str, local_dir: Path, remote_dir: str) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for p in sorted(local_dir.rglob("*")):
+            if p.is_file():
+                tar.add(p, arcname=str(p.relative_to(local_dir)), recursive=False)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    extract_code = (
+        "import base64,io,sys,tarfile;"
+        "data=base64.b64decode(sys.stdin.read().strip());"
+        "tar=tarfile.open(fileobj=io.BytesIO(data),mode='r:gz');"
+        "tar.extractall(sys.argv[1])"
+    )
+    script = (
+        f"set -e\nmkdir -p {shlex.quote(remote_dir)}\n"
+        f"python3 -c {shlex.quote(extract_code)} {shlex.quote(remote_dir)} <<'__FLYWHEEL_TAR__'\n"
+        f"{b64}\n__FLYWHEEL_TAR__\n"
+    )
+    res = cm.ssh_run(cluster_cfg, host, script, timeout=180)
+    if res.returncode != 0:
+        raise RuntimeError(f"SSH staging upload to {host}:{remote_dir} failed: {res.stderr.strip()[-500:]}")
+
+
+class ClusterComputeBackend:
+    """Real SSH GPU compute backend delegating to cluster_runtime + official runners."""
+
+    def __init__(
+        self,
+        project_root: Path,
+        store: FlywheelStore,
+        *,
+        cluster_cfg_path: Path | None = None,
+        executors_cfg_path: Path | None = None,
+        state_dir: Path | None = None,
+    ):
+        self.project_root = Path(project_root).resolve()
+        self.store = store
+        self.cluster_cfg_path = cluster_cfg_path or (self.project_root / "configs/local/cluster.yaml")
+        self.executors_cfg_path = executors_cfg_path or (self.project_root / "configs/local/executors.yaml")
+        self.available = self.cluster_cfg_path.is_file() and self.executors_cfg_path.is_file()
+        if self.available:
+            self.cluster_cfg = cm.load_config(self.cluster_cfg_path)
+            self.executors_cfg = yaml.safe_load(self.executors_cfg_path.read_text(encoding="utf-8")) or {}
+            runtime_root = str((self.executors_cfg.get("remote") or {}).get("runtime_root") or "").rstrip("/")
+            self.remote_jobs_base = f"{runtime_root}/runs/flywheel_v8" if runtime_root else "runs/flywheel_v8"
+            self.monitor = cm.ClusterMonitor(
+                self.cluster_cfg,
+                output_dir=state_dir or (self.project_root / "runs/_flywheel/cluster_state"),
+            )
+            self.envs = self.executors_cfg.get("environments") or {}
+        else:
+            self.cluster_cfg = {}
+            self.executors_cfg = {}
+            self.remote_jobs_base = ""
+            self.monitor = None
+            self.envs = {}
+
+    def _validated_envs_for(self, node_name: str, host: str) -> set[str]:
+        out = set()
+        for env_name, meta in self.envs.items():
+            vnodes = set(meta.get("validated_nodes") or [])
+            if node_name in vnodes or host in vnodes:
+                out.add(env_name)
+        return out
+
+    def probe_gpus(self) -> list[dict[str, Any]]:
+        if not self.available or self.monitor is None:
+            return []
+        self.monitor.refresh()
+        sharing = (self.cluster_cfg.get("gpu_selection_policy") or {}).get("sharing", {})
+        need_samples = int(sharing.get("trend_samples", 3))
+        min_obs_sec = float(sharing.get("min_observation_sec", 20.0))
+        max_util = float(sharing.get("max_util_pct", 20.0))
+
+        gpus: list[dict[str, Any]] = []
+        for node in self.monitor.nodes:
+            if not node.reachable or node.error or node.shared_fs_mounted is False:
+                continue
+            v_envs = self._validated_envs_for(node.name, node.host)
+            for g in node.gpus:
+                if not re.fullmatch(r"GPU-[A-Za-z0-9-]+", g.uuid):
+                    continue
+                samples = g.recent_samples[-need_samples:]
+                if g.status == "FREE":
+                    samples_ok = True
+                elif g.status == "PARTIAL":
+                    samples_ok = (
+                        len(samples) >= need_samples
+                        and (samples[-1]["at"] - samples[0]["at"]) >= min_obs_sec
+                        and all(float(s["util_pct"]) <= max_util for s in samples)
+                    )
+                else:
+                    samples_ok = False
+                avail_gb = round(max(0, g.free_vram_mb - g.reserved_vram_mb) / 1024.0, 2)
+                gpus.append({
+                    "node": node.name,
+                    "host": node.host,
+                    "gpu_index": int(g.index),
+                    "gpu_uuid": g.uuid,
+                    "gpu_name": g.name,
+                    "status": g.status,
+                    "free_vram_gb": avail_gb,
+                    "total_vram_gb": round(g.total_vram_mb / 1024.0, 2),
+                    "util_pct": float(g.util_pct),
+                    "existing_reservations": int(g.reservation_count),
+                    "recent_samples_ok": samples_ok,
+                    "validated_envs": v_envs,
+                })
+        return gpus
+
+    def _stage_rfd4_partial(
+        self,
+        job_id: str,
+        payload: dict[str, Any],
+        stage_dir: Path,
+        *,
+        env_meta_override: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        env_meta = dict(env_meta_override if env_meta_override is not None else self.envs["env_rfd4"])
+        frac = validate_partial_fraction(float(payload.get("partial_fraction", 0.05)))
+        parent_cif = Path(payload["parent_cif"])
+        if not parent_cif.is_absolute():
+            parent_cif = self.project_root / parent_cif
+        prep = prepare_rfd4_partial_complex(
+            parent_cif,
+            stage_dir / "rfd4_complex.pdb",
+            molecule_type=str(payload.get("molecule_type", "VHH")),
+        )
+        shutil.copyfile(self.project_root / "src/science/generators/remote_runner.py", stage_dir / "generator_runner.py")
+        spec = {
+            "adapter": "rfd4_proteina_partial",
+            "source": env_meta.get("source", ""),
+            "source_commit": env_meta.get("source_commit", ""),
+            "weights": env_meta.get("weights", ""),
+            "seed": int(payload.get("seed", 42)),
+            "count": int(payload.get("count", 2)),
+            "batch_size": 1,
+            "num_workers": 0,
+            "recycle_strategy": str(payload.get("recycle_strategy", "thinking_medium")),
+            "partial_trajectory_fraction_steps": frac,
+            "rfd4_complex_pdb": "rfd4_complex.pdb",
+            "rfd4_contig": prep["rfd4_contig"],
+            "rfd4_conditions": prep["rfd4_conditions"],
+            "rfd4_target_map": prep["rfd4_target_map"],
+            "binder_chain": prep["binder_chain"],
+            "design_positions": prep["design_positions"],
+            "framework_positions": prep["framework_positions"],
+            "vhh_design": prep["vhh_design"],
+        }
+        (stage_dir / "generator_spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        py_bin = str(env_meta.get("python_bin") or "python3")
+        cmd = f"{shlex.quote(py_bin)} generator_runner.py generator_spec.json"
+        meta = {
+            "rfd4_target_map": prep["rfd4_target_map"],
+            "binder_chain": prep["binder_chain"],
+            "design_positions": prep["design_positions"],
+            "framework_positions": prep["framework_positions"],
+            "vhh_design": prep["vhh_design"],
+        }
+        return cmd, meta
+
+    def _stage_proteinmpnn(
+        self,
+        job_id: str,
+        payload: dict[str, Any],
+        stage_dir: Path,
+        *,
+        env_meta_override: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        env_meta = dict(env_meta_override if env_meta_override is not None else self.envs["env_proteinmpnn"])
+        shutil.copyfile(self.project_root / "src/science/generators/remote_runner.py", stage_dir / "generator_runner.py")
+        pdb_dir = stage_dir / "pdbs"
+        pdb_dir.mkdir(parents=True, exist_ok=True)
+        backbones_spec: dict[str, Any] = {}
+        for item in payload["backbones"]:
+            src_pdb = Path(item["pdb_path"])
+            shutil.copy2(src_pdb, pdb_dir / src_pdb.name)
+            backbones_spec[src_pdb.stem] = {
+                "binder_chain": item["binder_chain"],
+                "design_positions": [int(p) for p in item["design_positions"]],
+            }
+        spec = {
+            "adapter": "proteinmpnn",
+            "source": env_meta.get("source", ""),
+            "source_commit": env_meta.get("source_commit", ""),
+            "weights": env_meta.get("weights", ""),
+            "model_name": str(payload.get("model_name", "v_48_020")),
+            "pdb_directory": "pdbs",
+            "backbones": backbones_spec,
+            "count": int(payload.get("mpnn_count", 4)),
+            "temperature": float(payload.get("temperature", 0.15)),
+            "batch_size": 1,
+            "seed": int(payload.get("seed", 42)),
+            "sequence_options": {"omit_amino_acids": "CX"},
+        }
+        (stage_dir / "generator_spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        py_bin = str(env_meta.get("python_bin") or "python3")
+        cmd = f"{shlex.quote(py_bin)} generator_runner.py generator_spec.json"
+        return cmd, {}
+
+    def _stage_esmfold2(
+        self,
+        job: dict[str, Any],
+        payload: dict[str, Any],
+        stage_dir: Path,
+        *,
+        env_meta_override: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        env_meta = dict(env_meta_override if env_meta_override is not None else self.envs["env_esmfold2_full"])
+        target_id = str(job["target_id"])
+        t_row = self.store.query_all("SELECT * FROM targets WHERE target_id=?", (target_id,))[0]
+        shared_dir = Path(t_row["shared_dir"])
+        target_input = json.loads((shared_dir / "target_input.json").read_text(encoding="utf-8"))
+
+        runner_dst = stage_dir / "esmfold2_runner.py"
+        shutil.copyfile(self.project_root / "src/science/scoring/esmfold2_runner.py", runner_dst)
+        target_chains = []
+        r0, r1 = int(target_input["residue_range"][0]), int(target_input["residue_range"][1])
+        for ch in target_input["chains"]:
+            msa_rel = str(ch["msa"])
+            msa_src = shared_dir / msa_rel
+            msa_dst = stage_dir / Path(msa_rel).name
+            shutil.copy2(msa_src, msa_dst)
+            target_chains.append({
+                "role": "target",
+                "source_chain": ch["id"],
+                "sequence": ch["sequence"],
+                "residue_positions": list(range(r0, r1 + 1)),
+                "msa": msa_dst.name,
+                "msa_digest": msa_digest(msa_dst),
+            })
+
+        weight_digest, recipe = _esmfold2_weight_digest(self.project_root, "full_msa")
+        params = {k: v for k, v in recipe["inference"].items() if k != "chunk_size"}
+        version = {"sources": recipe["sources"], "adapter_sha256": file_digest(runner_dst)}
+
+        # Resolve candidate items (either dicts or IDs, or explicit candidate_ids for 5-seed stability)
+        raw_cands = list(payload.get("candidates") or [])
+        cand_items = []
+        for item in raw_cands:
+            if isinstance(item, dict):
+                cand_items.append(item)
+            elif isinstance(item, str) and item:
+                rows = self.store.query_all("SELECT * FROM candidates WHERE candidate_id=?", (item,))
+                if rows:
+                    row = rows[0]
+                    cand_items.append({"candidate_id": item, "sequence": row["sequence"], "parent_backbone_id": row["parent_backbone_id"], "parent_cid": row["parent_cid"]})
+        if not cand_items:
+            for cid in payload.get("candidate_ids", []):
+                rows = self.store.query_all("SELECT * FROM candidates WHERE candidate_id=?", (cid,))
+                if rows:
+                    row = rows[0]
+                    cand_items.append({"candidate_id": cid, "sequence": row["sequence"], "parent_backbone_id": row["parent_backbone_id"], "parent_cid": row["parent_cid"]})
+
+        seeds = [int(s) for s in (payload.get("seeds") or [42])]
+        max_aa = max(
+            sum(len(c["sequence"]) for c in target_chains) + len(ci["sequence"])
+            for ci in cand_items
+        ) if cand_items else 400
+        mem_opts = recommended_full_memory_options(max_aa)
+        numerical = {
+            "precision": recipe["precision"],
+            "kernel_backend": recipe["kernel_backend"],
+            "chunk_size": recipe["inference"]["chunk_size"],
+            "torch": recipe["torch"],
+        }
+        if mem_opts["esmc_offload"]:
+            numerical["esmc_offload"] = True
+        if mem_opts["triangle_early_release"]:
+            numerical["triangle_memory_mode"] = "stock_early_release_v1"
+        if mem_opts["caller_release"]:
+            numerical["full_loop_release"] = "release_dead_caller_locals_v2"
+        if mem_opts["lm_pair_offload"]:
+            numerical["lm_pair_storage"] = "cpu_per_loop_v1"
+
+        predictions = []
+        pred_meta: dict[str, Any] = {}
+        for ci in cand_items:
+            seq = str(ci["sequence"]).strip().upper()
+            chains = target_chains + [{"role": "binder", "sequence": seq}]
+            chains = [{**c, "id": chr(65 + i)} for i, c in enumerate(chains)]
+            for seed in seeds:
+                p_seed = make_protocol(
+                    model="esmfold2_full",
+                    model_version=version,
+                    weight_digest=weight_digest,
+                    variant="full_msa",
+                    optimization_mode="off",
+                    chains=chains,
+                    target_scope="campaign_full",
+                    seed=seed,
+                    parameters=params,
+                    numerical_mode=numerical,
+                )
+                cached = self.store.lookup_cached_prediction(target_id, seq, p_seed["cache_key"], seed)
+                if cached is not None:
+                    continue
+                pid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{target_id}:{ci['candidate_id']}:{p_seed['cache_key']}:{seed}"))
+                predictions.append({
+                    "prediction_id": pid,
+                    "candidate_id": ci["candidate_id"],
+                    "purpose": "cofold",
+                    "chains": chains,
+                    "protocol": p_seed,
+                    "tier": "T2_STABILITY" if payload.get("kind") == "STABILITY_5SEED" else "T2",
+                })
+                pred_meta[pid] = {
+                    "candidate_id": ci["candidate_id"],
+                    "parent_backbone_id": ci.get("parent_backbone_id") or ci["candidate_id"],
+                    "parent_cid": ci.get("parent_cid"),
+                    "sequence": seq,
+                    "seed": seed,
+                    "protocol_digest": p_seed["cache_key"],
+                    "chains": chains,
+                }
+
+        spec = {
+            "variant": "full_msa",
+            "weights": env_meta.get("weights", ""),
+            "sources": recipe["sources"],
+            "numerical_mode": recipe["precision"],
+            "chunk_size": numerical["chunk_size"],
+            **mem_opts,
+            "gpu_count": 1,
+            "trunk_device": None,
+            "predictions": predictions,
+            "reused": [],
+        }
+        (stage_dir / "scoring_spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        py_bin = str(env_meta.get("python_bin") or "python3")
+        cmd = f"{shlex.quote(py_bin)} esmfold2_runner.py scoring_spec.json"
+        return cmd, {"pred_meta": pred_meta}
+
+    def dispatch_job(self, job: dict[str, Any], gpu: dict[str, Any]) -> dict[str, Any]:
+        job_id = str(job["job_id"])
+        payload = json.loads(job.get("payload_json") or "{}")
+        kind = str(payload.get("kind") or "")
+        host = str(gpu["host"])
+        scratch = self.project_root / "runs/_flywheel/scratch" / job_id
+        stage_dir = scratch / "stage"
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir)
+        stage_dir.mkdir(parents=True, exist_ok=True)
+
+        if kind == "RFD4_PARTIAL_GEN":
+            cmd, stage_meta = self._stage_rfd4_partial(job_id, payload, stage_dir)
+        elif kind == "PROTEINMPNN_DESIGN":
+            cmd, stage_meta = self._stage_proteinmpnn(job_id, payload, stage_dir)
+        elif kind in {"ESMFOLD2_SCORE", "STABILITY_5SEED"}:
+            cmd, stage_meta = self._stage_esmfold2(job, payload, stage_dir)
+            if not stage_meta.get("pred_meta"):
+                shutil.rmtree(scratch, ignore_errors=True)
+                return {"status": "FAILED", "error": "ALL_PREDICTIONS_CACHED_EMPTY_BATCH"}
+        else:
+            raise ValueError(f"Unsupported cluster job kind: {kind!r}")
+
+        remote_workdir = f"{self.remote_jobs_base}/{job_id}"
+        _upload_directory(self.cluster_cfg, host, stage_dir, remote_workdir)
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+        req_gb = float(job["requested_vram_gb"])
+        shared = str(gpu.get("status", "FREE")) == "PARTIAL"
+        sharing = (self.cluster_cfg.get("gpu_selection_policy") or {}).get("sharing", {})
+        budget_gb = (req_gb * float(sharing.get("memory_multiplier", 1.1)) + float(sharing.get("memory_margin_gb", 1.0))) if shared else req_gb
+        alloc = {
+            "node": gpu.get("node", host),
+            "host": host,
+            "gpu_index": int(gpu["gpu_index"]),
+            "gpu_uuid": str(gpu["gpu_uuid"]),
+            "gpu_name": str(gpu.get("gpu_name", "GPU")),
+            "status": str(gpu.get("status", "FREE")),
+            "free_vram_gb": float(gpu["free_vram_gb"]),
+            "shared": shared,
+            "memory_budget_mb": math.ceil(budget_gb * 1024),
+        }
+        attempt = int(payload.get("dispatch_attempt") or 0) + 1
+        payload["dispatch_attempt"] = attempt
+        plan = {
+            "status": "PLANNED",
+            "allocation": alloc,
+            "job_id": job_id,
+            "workdir": remote_workdir,
+            "command": cmd,
+            "min_vram_gb": req_gb,
+            "job_dir": f"{remote_workdir}/.cluster-jobs/{job_id}-a{attempt}",
+        }
+        try:
+            launched = cm.launch_job(self.cluster_cfg, plan)
+        except Exception as exc:
+            payload["cluster_error"] = str(exc)[:300]
+            payload["stage_meta"] = stage_meta
+            return {
+                "status": "BLOCKED",
+                "pid": None,
+                "remote_workdir": remote_workdir,
+                "payload_json": json.dumps(payload, ensure_ascii=False),
+                "error": str(exc)[:300],
+            }
+        payload["cluster_plan"] = launched
+        payload["stage_meta"] = stage_meta
+        return {
+            "status": "RUNNING" if launched["status"] in {"STARTING", "RUNNING", "SUCCEEDED"} else launched["status"],
+            "pid": launched.get("pid"),
+            "remote_workdir": remote_workdir,
+            "payload_json": json.dumps(payload, ensure_ascii=False),
+            "error": None if launched["status"] != "BLOCKED" else "Remote GPU reservation BLOCKED",
+        }
+
+    def inspect_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        payload = json.loads(job.get("payload_json") or "{}")
+        plan = payload.get("cluster_plan")
+        if not plan:
+            return {"status": "FAILED", "n_preds_done": 0, "error": "Missing cluster_plan"}
+        obs = cm.inspect_job(self.cluster_cfg, plan)
+        st = obs.get("status", "UNKNOWN")
+        if st in {"UNREACHABLE", "UNKNOWN", "STARTING", "WAITING_INPUTS"}:
+            mapped = "RUNNING"
+        else:
+            mapped = st
+        done_cnt = 0
+        for line in (obs.get("stdout.log") or "").splitlines():
+            if '"SUCCEEDED"' in line:
+                done_cnt += 1
+        return {
+            "status": mapped,
+            "n_preds_done": done_cnt,
+            "error": obs.get("reason") or obs.get("dispatch_error") or (obs.get("stderr.log") or "")[-300:],
+        }
+
+    def _collect_archive(self, job: dict[str, Any], scratch_dir: Path) -> tuple[dict[str, Any], Path, Path]:
+        payload = json.loads(job.get("payload_json") or "{}")
+        plan = payload["cluster_plan"]
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        cm.collect_job(
+            self.cluster_cfg,
+            plan,
+            scratch_dir / "collected",
+            artifacts=["execution.json", "outputs.tar.gz"],
+            require_artifacts=True,
+        )
+        tar_dst = scratch_dir / "outputs.tar.gz"
+        shutil.move(str(scratch_dir / "collected/artifacts/outputs.tar.gz"), str(tar_dst))
+        execution = json.loads((scratch_dir / "collected/artifacts/execution.json").read_text(encoding="utf-8"))
+        extract_dir = scratch_dir / "extracted"
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(tar_dst, "r:gz") as tar:
+            tar.extractall(extract_dir)
+        return execution, extract_dir, payload
+
+    def collect_and_score(self, job: dict[str, Any], scratch_dir: Path) -> list[dict[str, Any]] | dict[str, Any]:
+        execution, extract_dir, payload = self._collect_archive(job, scratch_dir)
+        return self._settle_extracted_outputs(job, execution, extract_dir, payload)
+
+    def _settle_extracted_outputs(
+        self,
+        job: dict[str, Any],
+        execution: dict[str, Any],
+        extract_dir: Path,
+        payload: dict[str, Any],
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        job_id = str(job["job_id"])
+        kind = str(payload.get("kind") or "")
+        meta = payload.get("stage_meta") or {}
+
+        if kind == "RFD4_PARTIAL_GEN":
+            vhh_design = meta.get("vhh_design")
+            binder_chain = str(meta["binder_chain"])
+            design_positions = [int(p) for p in meta["design_positions"]]
+            handoff_dir = self.project_root / "runs/_flywheel/scratch" / f"handoff_{job_id}"
+            handoff_dir.mkdir(parents=True, exist_ok=True)
+            cifs = sorted((extract_dir / "output").glob("backbone_*.cif"))
+            backbones = []
+            for idx, cif_p in enumerate(cifs):
+                st = gemmi.read_structure(str(cif_p))
+                if vhh_design:
+                    b_ch = st[0].find_chain(vhh_design["framework_chain"])
+                    if b_ch is None:
+                        continue
+                    res = [r for r in b_ch if r.het_flag == "A" and r.find_atom("CA", "*") is not None]
+                    bseq = "".join(gemmi.find_tabulated_residue(r.name).one_letter_code or "X" for r in res)
+                    fw_actual = "".join(bseq[p - 1] for p in vhh_design["framework_positions"] if p <= len(bseq))
+                    if fw_actual != vhh_design["expected_framework_seq"]:
+                        continue
+                pdb_out = handoff_dir / f"rfd4_{job_id}_{idx:02d}.pdb"
+                st.write_pdb(str(pdb_out))
+                backbones.append({
+                    "backbone_id": f"{job_id}-b{idx:02d}",
+                    "pdb_path": str(pdb_out),
+                    "binder_chain": binder_chain,
+                    "design_positions": design_positions,
+                    "framework_positions": vhh_design["framework_positions"] if vhh_design else [],
+                    "expected_framework_seq": vhh_design["expected_framework_seq"] if vhh_design else None,
+                })
+            if not backbones:
+                raise RuntimeError(f"RFD4 partial job {job_id} produced 0 framework-valid backbones")
+            mpnn_job = {
+                "kind": "PROTEINMPNN_DESIGN",
+                "environment": "env_proteinmpnn",
+                "requested_vram_gb": 1.5,
+                "n_preds": len(backbones) * int(payload.get("mpnn_count", 4)),
+                "backbones": backbones,
+                "mpnn_count": int(payload.get("mpnn_count", 4)),
+                "temperature": float(payload.get("temperature", 0.15)),
+                "seed": int(payload.get("seed", 42)),
+                "molecule_type": payload.get("molecule_type", "VHH"),
+                "handoff_dir": str(handoff_dir),
+                "max_esmfold_candidates": int(payload.get("max_esmfold_candidates", 6)),
+            }
+            return {
+                "peak_vram_mb": execution.get("peak_job_memory_mb") or execution.get("peak_device_memory_mb"),
+                "wall_time_sec": float(execution.get("wall_time_sec") or 0.0),
+                "summary": {"produced": len(backbones)},
+                "next_jobs": [mpnn_job],
+            }
+
+        if kind == "PROTEINMPNN_DESIGN":
+            t_row = self.store.query_all("SELECT * FROM targets WHERE target_id=?", (job["target_id"],))[0]
+            seen_seqs = {
+                r["sequence"]
+                for r in self.store.query_all("SELECT sequence FROM candidates WHERE target_id=?", (job["target_id"],))
+            }
+            passing: list[dict[str, Any]] = []
+            n_total = 0
+            for bb in payload["backbones"]:
+                fa_path = extract_dir / "output/seqs" / f"{Path(bb['pdb_path']).stem}.fa"
+                if not fa_path.is_file():
+                    continue
+                recs = parse_fasta_records(fa_path.read_text(encoding="utf-8"))
+                for sidx, (hdr, seq) in enumerate(recs[1:], 1):
+                    n_total += 1
+                    seq = seq.strip().upper()
+                    cid = f"{bb['backbone_id']}-s{sidx:02d}"
+                    ok, reasons = run_t0_checks(
+                        seq,
+                        molecule_type=str(t_row["molecule_type"]),
+                        len_min=int(t_row["len_min"]),
+                        len_max=int(t_row["len_max"]),
+                        expected_fw_positions=bb.get("framework_positions"),
+                        expected_fw_seq=bb.get("expected_framework_seq"),
+                    )
+                    if ok and seq in seen_seqs:
+                        ok = False
+                        reasons.append("DUPLICATE_SEQUENCE")
+                    if ok:
+                        seen_seqs.add(seq)
+                        passing.append({"candidate_id": cid, "sequence": seq, "parent_backbone_id": bb["backbone_id"]})
+                    self.store.record_candidate(
+                        cid,
+                        target_id=str(job["target_id"]),
+                        arm_id=str(job["arm_id"]),
+                        parent_backbone_id=str(bb["backbone_id"]),
+                        sequence=seq,
+                        t0_pass=ok,
+                        rejection_reasons=reasons,
+                        retention_tier="AUDIT_ONLY",
+                    )
+            if payload.get("handoff_dir"):
+                shutil.rmtree(Path(payload["handoff_dir"]), ignore_errors=True)
+            cap = int(payload.get("max_esmfold_candidates", 6))
+            selected = passing[:cap]
+            next_jobs = []
+            if selected:
+                next_jobs.append({
+                    "kind": "ESMFOLD2_SCORE",
+                    "environment": "env_esmfold2_full",
+                    "requested_vram_gb": float(t_row["calibrated_vram_gb"] or 18.0),
+                    "n_preds": len(selected),
+                    "candidates": selected,
+                    "seeds": [42],
+                })
+            return {
+                "peak_vram_mb": execution.get("peak_job_memory_mb") or execution.get("peak_device_memory_mb"),
+                "wall_time_sec": float(execution.get("wall_time_sec") or 0.0),
+                "summary": {"produced": n_total, "t0_pass": len(passing), "scheduled_score": len(selected)},
+                "next_jobs": next_jobs,
+            }
+
+        # Scoring jobs (ESMFOLD2_SCORE / STABILITY_5SEED)
+        return self._score_extracted_esmfold2(job, extract_dir, payload)
+
+    def _score_extracted_esmfold2(
+        self,
+        job: dict[str, Any],
+        extract_dir: Path,
+        payload: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        meta = payload.get("stage_meta") or {}
+        kind = str(payload.get("kind") or "")
+        manifest_preds = json.loads((extract_dir / "output/predictions.json").read_text(encoding="utf-8"))
+        pred_meta = meta.get("pred_meta") or {}
+        scored_records: list[dict[str, Any]] = []
+        for p in manifest_preds:
+            pid = str(p["prediction_id"])
+            pm = pred_meta[pid]
+            struct_p = extract_dir / p["structure_path"]
+            pae_p = extract_dir / p["pae_path"]
+            tok_p = extract_dir / p["chain_token_map"]
+            with np.load(pae_p, allow_pickle=False) as d:
+                pae = np.asarray(d["pae"], dtype=np.float32)
+                plddt_vec = np.asarray(d["plddt"], dtype=np.float32)
+            tokens = json.loads(tok_p.read_text(encoding="utf-8"))
+            ic = interface_confidence(pae, tokens, pm["chains"], 10.0)
+            b_idx = [t["token_index"] for t in tokens if t["chain_id"] in {c["id"] for c in pm["chains"] if c["role"] == "binder"}]
+            scored_records.append({
+                "candidate_id": pm["candidate_id"],
+                "prediction_id": pid,
+                "arm_id": job["arm_id"],
+                "parent_backbone_id": pm["parent_backbone_id"],
+                "parent_cid": pm.get("parent_cid"),
+                "sequence": pm["sequence"],
+                "protocol_digest": pm["protocol_digest"],
+                "seed": int(pm["seed"]),
+                "tier": p.get("tier") or ("T2_STABILITY" if kind == "STABILITY_5SEED" else "T2"),
+                "ipsae_min": float(ic["ipsae_min"]),
+                "plddt_binder": float(plddt_vec[b_idx].mean()),
+                "plddt_complex": float(plddt_vec.mean()),
+                "peak_vram_mb": float(p.get("peak_vram_mb") or 0.0),
+                "inference_sec": float(p.get("inference_sec") or 0.0),
+                "structure_path": str(struct_p),
+                "confidence_path": str(pae_p),
+                "pae": pae,
+                "plddt_vec": plddt_vec,
+                "tokens": tokens,
+                "input_chains": pm["chains"],
+                "t0_pass": True,
+            })
+        return scored_records
+
+    def cleanup_remote(self, job: dict[str, Any]) -> None:
+        rw = str(job.get("remote_workdir") or "")
+        host = str(job.get("host") or "")
+        if not rw or not host:
+            return
+        if not rw.startswith(self.remote_jobs_base + "/") or ".." in Path(rw).parts:
+            raise ValueError(f"Unsafe remote_workdir refused: {rw!r}")
+        cm.ssh_run(self.cluster_cfg, host, f"rm -rf {shlex.quote(rw)}", timeout=60)
+
+
+class DualEngineWorkGenerator:
+    """Produces Track A (RFD4 Partial Diffusion) & Track B (Local 6-Site CDR Evolution) batches."""
+
+    def __init__(self, project_root: Path | None = None):
+        self.project_root = Path(project_root).resolve() if project_root else None
+
+    def _resolve_asset(self, raw_path: str | Path | None) -> Path | None:
+        if not raw_path:
+            return None
+        p = Path(raw_path)
+        if p.is_file():
+            return p
+        if not p.is_absolute() and self.project_root is not None:
+            cand = self.project_root / p
+            if cand.is_file():
+                return cand
+        return None
+
+    def produce_next_batch(self, arm: dict[str, Any], store: FlywheelStore) -> dict[str, Any] | None:
+        recipe = json.loads(arm.get("recipe_json") or "{}")
+        round_idx = int(arm.get("round_idx") or 0)
+        max_rounds = recipe.get("max_rounds")
+        if max_rounds is not None and round_idx >= int(max_rounds):
+            return None
+
+        target_id = str(arm["target_id"])
+        target = store.query_all("SELECT * FROM targets WHERE target_id=?", (target_id,))[0]
+        mode = str(arm["engine_mode"])
+
+        if mode == "PARTIAL_DIFFUSION":
+            parent_cif = self._resolve_asset(recipe.get("parent_cif"))
+            if parent_cif is None:
+                top = store.top_candidates(target_id, limit=20)
+                for c in top:
+                    resolved = self._resolve_asset(c.get("cif_relpath"))
+                    if resolved is not None:
+                        parent_cif = resolved
+                        break
+            if parent_cif is None:
+                return None
+            return {
+                "kind": "RFD4_PARTIAL_GEN",
+                "environment": "env_rfd4",
+                "requested_vram_gb": float(recipe.get("rfd4_vram_gb", 5.5)),
+                "n_preds": int(recipe.get("count", 2)),
+                "parent_cif": str(parent_cif),
+                "molecule_type": str(target["molecule_type"]),
+                "partial_fraction": float(recipe.get("partial_fraction", 0.05)),
+                "count": int(recipe.get("count", 2)),
+                "mpnn_count": int(recipe.get("mpnn_count", 4)),
+                "temperature": float(recipe.get("temperature", 0.15)),
+                "seed": int(recipe.get("seed", 42)) + round_idx * 100,
+                "max_esmfold_candidates": int(recipe.get("max_esmfold_candidates", 6)),
+            }
+
+        if mode in {"LOCAL_CDR_EVOLVE", "CDR_EVOLUTION"}:
+            min_ipsae = float(recipe.get("min_ipsae", 0.35))
+            max_ipsae = float(recipe.get("max_ipsae", 0.65))
+            survivors = list(recipe.get("survivors") or [])
+            tok_p = self._resolve_asset(recipe.get("parent_token_map"))
+            if survivors:
+                parent = survivors[0]
+                p_cid = parent["candidate_id"]
+                p_seq = parent["sequence"]
+                p_ipsae = float(parent["ipsae_min"])
+                c_rows = store.query_all("SELECT cif_relpath, pae_u8_relpath FROM candidates WHERE candidate_id=?", (p_cid,))
+                cif_p = self._resolve_asset(c_rows[0]["cif_relpath"] if c_rows and c_rows[0]["cif_relpath"] else recipe.get("parent_cif"))
+                conf_p = self._resolve_asset(c_rows[0]["pae_u8_relpath"] if c_rows and c_rows[0]["pae_u8_relpath"] else recipe.get("parent_confidence_npz"))
+            elif recipe.get("parent_candidate_id") and recipe.get("parent_sequence"):
+                p_cid = str(recipe["parent_candidate_id"])
+                p_seq = str(recipe["parent_sequence"])
+                p_ipsae = float(recipe["parent_ipsae_min"])
+                cif_p = self._resolve_asset(recipe.get("parent_cif"))
+                conf_p = self._resolve_asset(recipe.get("parent_confidence_npz"))
+            else:
+                # Auto-select strongest eligible parent that has both CIF and quantized PAE on disk
+                picked = None
+                for c in store.top_candidates(target_id, limit=30):
+                    cand_score = float(c["ipsae_worst"] if c.get("ipsae_worst") is not None else (c.get("ipsae_mean") or 0.0))
+                    ok_e, _ = is_eligible_for_local_cdr_evolve(
+                        cand_score,
+                        is_converged=bool(recipe.get("early_stop", False)),
+                        min_ipsae=min_ipsae,
+                        max_ipsae=max_ipsae,
+                    )
+                    if not ok_e:
+                        continue
+                    cp = self._resolve_asset(c.get("cif_relpath"))
+                    pp = self._resolve_asset(c.get("pae_u8_relpath"))
+                    if cp is not None and pp is not None:
+                        picked = (c, cand_score, cp, pp)
+                        break
+                if picked is None:
+                    return None
+                c_row, p_ipsae, cif_p, conf_p = picked
+                p_cid = str(c_row["candidate_id"])
+                p_seq = str(c_row["sequence"])
+
+            ok_elig, _ = is_eligible_for_local_cdr_evolve(
+                p_ipsae,
+                is_converged=bool(recipe.get("early_stop", False)),
+                min_ipsae=min_ipsae,
+                max_ipsae=max_ipsae,
+            )
+            if not ok_elig or cif_p is None or conf_p is None:
+                return None
+
+            pae, plddt, tokens, chains = _load_pae_plddt_and_tokens(
+                cif_p, conf_p, tok_p, target_chains_hint=recipe.get("target_chains")
+            )
+            site_plan = select_editable_cdr_sites(
+                cif_p, pae, plddt, tokens, chains, p_seq,
+                molecule_type=str(target["molecule_type"]),
+                n_sites=int(recipe.get("n_sites", 6)),
+            )
+            existing = {
+                r["sequence"]
+                for r in store.query_all("SELECT sequence FROM candidates WHERE target_id=?", (target_id,))
+            }
+            variants = generate_round_variants(
+                p_seq,
+                site_plan,
+                n_targeted=int(recipe.get("n_targeted", 3)),
+                n_explore=int(recipe.get("n_explore", 1)),
+                seed=int(recipe.get("seed", 42)) + round_idx,
+                existing_sequences=existing,
+            )
+            if not variants:
+                return None
+
+            cand_specs = []
+            for v in variants:
+                cid = f"{arm['arm_id']}-r{round_idx + 1}-{v['variant_id']}"
+                ok_t0, reasons = run_t0_checks(
+                    v["sequence"],
+                    molecule_type=str(target["molecule_type"]),
+                    len_min=int(target["len_min"]),
+                    len_max=int(target["len_max"]),
+                )
+                store.record_candidate(
+                    cid,
+                    target_id=target_id,
+                    arm_id=str(arm["arm_id"]),
+                    parent_backbone_id=p_cid,
+                    parent_cid=p_cid,
+                    sequence=v["sequence"],
+                    generation_round=round_idx + 1,
+                    t0_pass=ok_t0,
+                    rejection_reasons=reasons,
+                    retention_tier="AUDIT_ONLY",
+                )
+                if ok_t0:
+                    cand_specs.append({
+                        "candidate_id": cid,
+                        "sequence": v["sequence"],
+                        "parent_backbone_id": p_cid,
+                        "parent_cid": p_cid,
+                        "kind": v["kind"],
+                        "mutations": v["mutations"],
+                    })
+            if not cand_specs:
+                return None
+
+            return {
+                "kind": "ESMFOLD2_SCORE",
+                "environment": "env_esmfold2_full",
+                "requested_vram_gb": float(target["calibrated_vram_gb"] or 18.0),
+                "n_preds": len(cand_specs),
+                "evolution_round": round_idx + 1,
+                "parent_records": [{"candidate_id": p_cid, "sequence": p_seq, "ipsae_min": p_ipsae}],
+                "candidates": cand_specs,
+                "seeds": [42],
+                "targeted_sites": site_plan["targeted_sites"],
+            }
+
+        return None

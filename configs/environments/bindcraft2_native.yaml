@@ -1,0 +1,43 @@
+validation_status: validated_gpu_smoke
+validation_scope: >-
+  Minibinder (IL7RA 193-res target crop, 65-aa binder, accepted design 1/1 in 651.20s,
+  8584 MiB peak job VRAM, i_pTM=0.83, pLDDT=0.93, i_pAE=0.20, Binder_RMSD=0.33 A,
+  Hotspot_Contact_Fraction=1.0) and VHH (TNFR1 141-res target crop, 127-135 aa VHH,
+  8612 MiB peak job VRAM, up to i_pTM=0.64 / pLDDT=0.89 on trajectory 1, plus shared
+  compile cache and trajectory CIF export verified at 453.0s) on RTX 3090 GPUs;
+  shared NFS paths and JAX 0.11.2 CUDA matmul + weight checks verified across
+  rtai-node-1, rtai-node-2, rtai-node-3, rtai-node-94, and rtai-node-95.
+python: '3.12.16'
+jax: '0.11.2'
+source:
+  repository: https://github.com/PacesaLab/BindCraft2
+  commit: b972681f4910fd4e343f06b70d6b86cde0b22896
+weights:
+  source: https://storage.googleapis.com/alphafold/alphafold_params_2022-12-06.tar
+  files:
+    - params_model_1_multimer_v3.npz
+    - params_model_2_multimer_v3.npz
+    - params_model_3_multimer_v3.npz
+    - params_model_4_multimer_v3.npz
+    - params_model_5_multimer_v3.npz
+    - params_model_1_ptm.npz
+    - params_model_2_ptm.npz
+measured_resources:
+  minibinder_wall_time_sec: 651.2
+  minibinder_peak_job_vram_mb: 8584
+  minibinder_accepted_iptm: 0.83
+  vhh_wall_time_sec: 792.58
+  vhh_peak_job_vram_mb: 8612
+  vhh_warm_cache_1traj_wall_time_sec: 453.0
+  recommended_min_vram_gb: 10
+  use_cueq: false
+  validated_nodes:
+    - rtai-node-1
+    - rtai-node-2
+    - rtai-node-3
+    - rtai-node-94
+    - rtai-node-95
+notes:
+  - Isolated Python 3.12.16 micromamba environment with bindcraft-1.0.4, jax[cuda12]==0.11.2, biotite==2.0.0, and gemmi==0.7.5.
+  - Exports XLA_PYTHON_CLIENT_PREALLOCATE=false, XLA_PYTHON_CLIENT_MEM_FRACTION=0.85, and per-GPU-card JAX_COMPILATION_CACHE_DIR under weights/bindcraft2/compile_cache.
+  - Runs with save_failed_trajectories=true and min_iptm_final=0.50 so S3 AbMPNN/SolubleMPNN and S5 ESMFold2 retain all valid hallucinated backbones alongside BindCraft2-codesign candidates.

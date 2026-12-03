@@ -1,0 +1,239 @@
+{
+  "source": "conda-forge Python 3.12 solved 2026-11-03 for Linux x86_64",
+  "artifacts": [
+    {
+      "path": "ca-certificates-2026.10.23-hbd8a1cb_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.10.23-hbd8a1cb_0.conda",
+      "size_bytes": 130057,
+      "sha256": "95619b9c1184be7175392eeb0ee7eeb5ccf25d280951f4225f2d62e725790be3",
+      "package": "ca-certificates",
+      "version": "2026.10.23",
+      "build": "hbd8a1cb_0"
+    },
+    {
+      "path": "tzdata-2026e-h5d301ff_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda",
+      "size_bytes": 119208,
+      "sha256": "2b7ca858879f183ce2dcc65b300f48a0133d5430550f35b23d80d405a0788dbf",
+      "package": "tzdata",
+      "version": "2026e",
+      "build": "h5d301ff_0"
+    },
+    {
+      "path": "_libgcc_mutex-0.1-conda_forge.tar.bz2",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/_libgcc_mutex-0.1-conda_forge.tar.bz2",
+      "size_bytes": 2562,
+      "sha256": "fe51de6107f9edc7aa4f786a70f4a883943bc9d39b3bb7307c04c41410990726",
+      "package": "_libgcc_mutex",
+      "version": "0.1",
+      "build": "conda_forge"
+    },
+    {
+      "path": "ld_impl_linux-64-2.40-hf3520f5_7.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/ld_impl_linux-64-2.40-hf3520f5_7.conda",
+      "size_bytes": 707602,
+      "sha256": "764b6950aceaaad0c67ef925417594dd14cd2e22fff864aeef455ac259263d15",
+      "package": "ld_impl_linux-64",
+      "version": "2.40",
+      "build": "hf3520f5_7"
+    },
+    {
+      "path": "libgomp-14.2.0-h77fa898_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libgomp-14.2.0-h77fa898_1.conda",
+      "size_bytes": 460992,
+      "sha256": "1911c29975ec99b6b906904040c855772ccb265a1c79d5d75c8ceec4ed89cd63",
+      "package": "libgomp",
+      "version": "14.2.0",
+      "build": "h77fa898_1"
+    },
+    {
+      "path": "_openmp_mutex-4.5-2_gnu.tar.bz2",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-2_gnu.tar.bz2",
+      "size_bytes": 23621,
+      "sha256": "fbe2c5e56a653bebb982eda4876a9178aedfc2b545f25d0ce9c4c0b508253d22",
+      "package": "_openmp_mutex",
+      "version": "4.5",
+      "build": "2_gnu"
+    },
+    {
+      "path": "libgcc-14.2.0-h77fa898_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libgcc-14.2.0-h77fa898_1.conda",
+      "size_bytes": 848745,
+      "sha256": "53eb8a79365e58849e7b1a068d31f4f9e718dc938d6f2c03e960345739a03569",
+      "package": "libgcc",
+      "version": "14.2.0",
+      "build": "h77fa898_1"
+    },
+    {
+      "path": "libgcc-ng-14.2.0-h69a702a_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libgcc-ng-14.2.0-h69a702a_1.conda",
+      "size_bytes": 54142,
+      "sha256": "3a76969c80e9af8b6e7a55090088bc41da4cffcde9e2c71b17f44d37b7cb87f7",
+      "package": "libgcc-ng",
+      "version": "14.2.0",
+      "build": "h69a702a_1"
+    },
+    {
+      "path": "bzip2-1.0.8-hd590300_5.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/bzip2-1.0.8-hd590300_5.conda",
+      "size_bytes": 254228,
+      "sha256": "242c0c324507ee172c0e0dd2045814e746bb303d1eb78870d182ceb0abc726a8",
+      "package": "bzip2",
+      "version": "1.0.8",
+      "build": "hd590300_5"
+    },
+    {
+      "path": "libzlib-1.3.1-h4ab18f5_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libzlib-1.3.1-h4ab18f5_1.conda",
+      "size_bytes": 61574,
+      "sha256": "adf6096f98b537a11ae3729eaa642b0811478f0ea0402ca67b5108fe2cb0010d",
+      "package": "libzlib",
+      "version": "1.3.1",
+      "build": "h4ab18f5_1"
+    },
+    {
+      "path": "openssl-3.3.1-h4ab18f5_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/openssl-3.3.1-h4ab18f5_1.conda",
+      "size_bytes": 2896610,
+      "sha256": "ff3faf8d4c1c9aa4bd3263b596a68fcc6ac910297f354b2ce28718a3509db6d9",
+      "package": "openssl",
+      "version": "3.3.1",
+      "build": "h4ab18f5_1"
+    },
+    {
+      "path": "libffi-3.4.2-h7f98852_5.tar.bz2",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libffi-3.4.2-h7f98852_5.tar.bz2",
+      "size_bytes": 58292,
+      "sha256": "ab6e9856c21709b7b517e940ae7028ae0737546122f83c2aa5d692860c3b149e",
+      "package": "libffi",
+      "version": "3.4.2",
+      "build": "h7f98852_5"
+    },
+    {
+      "path": "libxcrypt-4.4.36-hd590300_1.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libxcrypt-4.4.36-hd590300_1.conda",
+      "size_bytes": 100393,
+      "sha256": "6ae68e0b86423ef188196fff6207ed0c8195dd84273cb5623b85aa08033a410c",
+      "package": "libxcrypt",
+      "version": "4.4.36",
+      "build": "hd590300_1"
+    },
+    {
+      "path": "libnsl-2.0.1-hd590300_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libnsl-2.0.1-hd590300_0.conda",
+      "size_bytes": 33408,
+      "sha256": "26d77a3bb4dceeedc2a41bd688564fe71bf2d149fdcf117049970bc02ff1add6",
+      "package": "libnsl",
+      "version": "2.0.1",
+      "build": "hd590300_0"
+    },
+    {
+      "path": "libexpat-2.6.2-h59595ed_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libexpat-2.6.2-h59595ed_0.conda",
+      "size_bytes": 73730,
+      "sha256": "331bb7c7c05025343ebd79f86ae612b9e1e74d2687b8f3179faec234f986ce19",
+      "package": "libexpat",
+      "version": "2.6.2",
+      "build": "h59595ed_0"
+    },
+    {
+      "path": "libuuid-2.38.1-h0b41bf4_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libuuid-2.38.1-h0b41bf4_0.conda",
+      "size_bytes": 33601,
+      "sha256": "787eb542f055a2b3de553614b25f09eefb0a0931b0c87dbcce6efdfd92f04f18",
+      "package": "libuuid",
+      "version": "2.38.1",
+      "build": "h0b41bf4_0"
+    },
+    {
+      "path": "xz-5.2.6-h166bdaf_0.tar.bz2",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/xz-5.2.6-h166bdaf_0.tar.bz2",
+      "size_bytes": 418368,
+      "sha256": "03a6d28ded42af8a347345f82f3eebdd6807a08526d47899a42d62d319609162",
+      "package": "xz",
+      "version": "5.2.6",
+      "build": "h166bdaf_0"
+    },
+    {
+      "path": "ncurses-6.5-h59595ed_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/ncurses-6.5-h59595ed_0.conda",
+      "size_bytes": 887465,
+      "sha256": "4fc3b384f4072b68853a0013ea83bdfd3d66b0126e2238e1d6e1560747aa7586",
+      "package": "ncurses",
+      "version": "6.5",
+      "build": "h59595ed_0"
+    },
+    {
+      "path": "tk-8.6.13-noxft_h4845f30_101.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/tk-8.6.13-noxft_h4845f30_101.conda",
+      "size_bytes": 3318875,
+      "sha256": "e0569c9caa68bf476bead1bed3d79650bb080b532c64a4af7d8ca286c08dea4e",
+      "package": "tk",
+      "version": "8.6.13",
+      "build": "noxft_h4845f30_101"
+    },
+    {
+      "path": "libsqlite-3.46.0-hde9e2c9_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libsqlite-3.46.0-hde9e2c9_0.conda",
+      "size_bytes": 865346,
+      "sha256": "daee3f68786231dad457d0dfde3f7f1f9a7f2018adabdbb864226775101341a8",
+      "package": "libsqlite",
+      "version": "3.46.0",
+      "build": "hde9e2c9_0"
+    },
+    {
+      "path": "readline-8.2-h8c095d6_2.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/readline-8.2-h8c095d6_2.conda",
+      "size_bytes": 282480,
+      "sha256": "2d6d0c026902561ed77cd646b5021aef2d4db22e57a5b0178dfc669231e06d2c",
+      "package": "readline",
+      "version": "8.2",
+      "build": "h8c095d6_2"
+    },
+    {
+      "path": "python-3.12.4-h194c7f8_0_cpython.conda",
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/python-3.12.4-h194c7f8_0_cpython.conda",
+      "size_bytes": 32073625,
+      "sha256": "97a78631e6c928bf7ad78d52f7f070fcf3bd37619fa48dc4394c21cf3058cdee",
+      "package": "python",
+      "version": "3.12.4",
+      "build": "h194c7f8_0_cpython"
+    },
+    {
+      "path": "packaging-26.3-pyhc364b38_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/noarch/packaging-26.3-pyhc364b38_0.conda",
+      "size_bytes": 116363,
+      "sha256": "c432626b16768b8dab228bfb706f7060c2d462a21c516d240f68f2f902b5a044",
+      "package": "packaging",
+      "version": "26.3",
+      "build": "pyhc364b38_0"
+    },
+    {
+      "path": "setuptools-84.2.1-pyhe730653_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/noarch/setuptools-84.2.1-pyhe730653_0.conda",
+      "size_bytes": 567436,
+      "sha256": "17add609d1a31c874e39a03935072be59bcafb06d42383eceabea746d12e6025",
+      "package": "setuptools",
+      "version": "84.2.1",
+      "build": "pyhe730653_0"
+    },
+    {
+      "path": "wheel-0.48.0-pyhd8ed1ab_0.conda",
+      "url": "https://conda.anaconda.org/conda-forge/noarch/wheel-0.48.0-pyhd8ed1ab_0.conda",
+      "size_bytes": 34528,
+      "sha256": "ba64b29b6d418024cb565081a1799262cb2780d2534ff4c14f76aa858c4286cd",
+      "package": "wheel",
+      "version": "0.48.0",
+      "build": "pyhd8ed1ab_0"
+    },
+    {
+      "path": "pip-26.2.2-pyh8b19718_2.conda",
+      "url": "https://conda.anaconda.org/conda-forge/noarch/pip-26.2.2-pyh8b19718_2.conda",
+      "size_bytes": 1076882,
+      "sha256": "27543e132e4f80285e638a08d6d90de631227186ba96901e1e069fa587d9e62f",
+      "package": "pip",
+      "version": "26.2.2",
+      "build": "pyh8b19718_2"
+    }
+  ]
+}

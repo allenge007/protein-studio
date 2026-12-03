@@ -1,0 +1,113 @@
+# Small-batch scientific defaults. Source/weights/interpreter paths are local deployment mappings.
+rfantibody:
+  batch_backbones: 12
+  framework: scripts/examples/example_inputs/h-NbBCII10.pdb
+  framework_profiles:
+    - h-NbBCII10.pdb
+    - 7eow_caplacizumab.pdb
+    - 5vnv_nbb201.pdb
+    - 7n0r_c2.pdb
+    - 5imm_vhh.pdb
+  design_loops: ["H1:7", "H2:6", "H3:12"]
+  design_loops_profiles:
+    - ["H1:7", "H2:6", "H3:10"]
+    - ["H1:7", "H2:6", "H3:12"]
+    - ["H1:7", "H2:6", "H3:14"]
+    - ["H1:7", "H2:6", "H3:16"]
+    - ["H1:7", "H2:6", "H3:18"]
+    - ["H1:7", "H2:6", "H3:20"]
+    - ["H1:8", "H2:7", "H3:14"]
+    - ["H1:6", "H2:6", "H3:16"]
+    - ["H1:7", "H2:7", "H3:21"]
+  diffusion_steps: 50
+rfdiffusion:
+  batch_backbones: 12
+  binder_length: 60
+  binder_length_profiles: [55, 60, 60, 70]
+rfd4_proteina:
+  batch_backbones: 18
+  max_target_residues: 720
+  recycle_strategy: thinking_medium
+  batch_size: 1
+  compile_lengths: null
+  num_workers: 0
+  binder_length: 60
+  binder_length_profiles: [55, 60, 60, 65]
+  framework: h-NbBCII10.pdb
+  framework_profiles:
+    - h-NbBCII10.pdb
+    - 7eow_caplacizumab.pdb
+    - 5vnv_nbb201.pdb
+    - 7n0r_c2.pdb
+    - 5imm_vhh.pdb
+  design_loops: ["H1:7", "H2:6", "H3:9"]
+  design_loops_profiles:
+    - ["H1:7", "H2:6", "H3:7"]
+    - ["H1:7", "H2:6", "H3:8"]
+    - ["H1:7", "H2:6", "H3:9"]
+    - ["H1:7", "H2:6", "H3:10"]
+    - ["H1:7", "H2:6", "H3:11"]
+    - ["H1:7", "H2:6", "H3:12"]
+    - ["H1:7", "H2:6", "H3:14"]
+  include_codesigned_sequence: true
+rfd4_proteina_partial:
+  partial_trajectory_fraction_steps: 0.05
+  partial_fraction_profiles: [0.03, 0.05, 0.08]
+  batch_backbones: 8
+  mpnn_samples_per_backbone: 9
+  recycle_strategy: thinking_medium
+  batch_size: 1
+  num_workers: 0
+  diffuse_whole_vhh: false
+  include_codesigned_sequence: true
+bindcraft2:
+  batch_backbones: 10
+  oversample_factor: 1.0
+  max_target_residues: 220
+  binder_length: 60
+  binder_length_profiles: [55, 60, 60, 65]
+  min_trajectories: 10
+  max_trajectories: 20
+  sequence_candidates: 8
+  kept_sequences: 3
+  enough_passing_sequences: 3
+  min_iptm_final: 0.50
+  use_remat: true
+  subbatch_size: auto
+  autotune: true
+  use_cueq: false
+  relax_accepted_designs: false
+  save_design_trajectory: true
+  save_failed_refolds: true
+  save_failed_trajectories: true
+  save_binder_monomers: false
+ppiflow:
+  batch_backbones: 18
+  max_target_residues: 480
+  samples_min_length: 55
+  samples_max_length: 70
+  framework_pdb: h-NbBCII10.pdb
+  framework_profiles:
+    - h-NbBCII10.pdb
+    - 7eow_caplacizumab.pdb
+    - 5vnv_nbb201.pdb
+    - 7n0r_c2.pdb
+    - 5imm_vhh.pdb
+  default_cdr_length: "H1:6-8,H2:5-7,H3:7-12"
+  cdr_length_profiles:
+    - "H1:6-8,H2:5-7,H3:7-10"
+    - "H1:6-8,H2:5-7,H3:8-12"
+    - "H1:6-8,H2:5-7,H3:10-15"
+  partial_start_t: 0.7
+  partial_num_designs: 4
+  retry_limit: 10
+proteinmpnn:
+  # Optional sequence_options: amino_acid_bias (AA -> logit bias), omit_amino_acids, rationale.
+  # No default composition preference. S3 may snapshot an explicit strategy-supported override.
+  model_name: v_48_020
+  vhh_model_name: abmpnn
+  minibinder_use_soluble_model: true
+  default_omit_amino_acids: "C"
+  sampling_temperature: 0.1
+  vhh_sampling_temperature: 0.2
+  batch_size: 1

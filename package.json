@@ -1,0 +1,15 @@
+{
+  "name": "protein-design-agent",
+  "version": "0.9.0",
+  "private": true,
+  "type": "module",
+  "description": "Pi-native autonomous protein design research agent with Horon executable memory, SAG2-JEV recall, and multi-metric RSI",
+  "pi": {
+    "extensions": [
+      "./pi/extension.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  }
+}

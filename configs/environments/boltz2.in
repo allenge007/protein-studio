@@ -1,0 +1,5 @@
+# Upstream v2.2.1 dependencies; the adapter installs the pinned source separately.
+boltz==2.2.1
+torch==2.6.0+cu124
+setuptools
+wheel

@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {historyBins, historySegments} from '../src/ui/assets/model-history.js';
+const key='["relay","fast"]', start=Date.UTC(2026,10,4,14);
+const series=Array.from({length:168},(_,i)=>({start:new Date(start+i*3600000).toISOString(),end:new Date(start+(i+1)*3600000).toISOString(),partial:i===167,models:{}}));
+series[167].models[key]={completed:2,failed:3,interrupted:1,seconds:12,failure_reasons:{upstream_rate_limit:1,model_transport:1},sources:{round:3,probe:1}};
+const bins=historyBins({series},key);
+assert.equal(bins.length,24);assert.equal(bins.at(-1).unknown,1);
+assert.equal(bins.at(-1).total,6);assert.equal(bins.at(-1).partial,true);
+assert.deepEqual(historySegments(bins[0]),[{kind:'empty',percent:100}]);
+assert.deepEqual(historySegments(bins.at(-1)).map(s=>s.kind),['passed','failed','limited','interrupted']);
+assert.equal(Math.round(historySegments(bins.at(-1)).reduce((n,s)=>n+s.percent,0)),100);
+const week=historyBins({series},key,7);assert.equal(week.length,28);
+assert.equal(week.at(-1).total,6);assert.equal(week.at(-1).partial,true);
+assert.equal(historyBins({},key).length,0);
+console.log('history aggregation passed');

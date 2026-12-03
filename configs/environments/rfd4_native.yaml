@@ -1,0 +1,45 @@
+validation_status: validated_gpu_smoke
+validation_scope: Minibinder (2 replicates, 65 aa on 251-res multi-fragment rsv_site3) and VHH (2 replicates, h-NbBCII10 framework + H1:7/H2:6/H3:14 CDRs) GPU smoke on rtai-node-94 plus 1-design CUDA qualification across rtai-node-1, rtai-node-2, rtai-node-3, rtai-node-95; verified globally shared NFS.
+python: '3.12.4'
+torch: '2.14.1+cu126'
+source:
+  repository: https://github.com/RosettaCommons/RFD4-Proteina
+  commit: 6306a210dd17dcae8e4e0f381b5b74a719d9b30e
+  package: rfd4-proteina
+  version: 0.0.3
+weights:
+  repository: https://huggingface.co/nvidia/RFD4-Proteina
+  revision: cf31b93509df5af854c7f6ad704f5c83c77c0698
+  files:
+    config.json:
+      size_bytes: 7270
+      sha256: 154ea927ab8005b7eac2d047a792147fb4606ab4878e496aa8414b6b40dad368
+    model.safetensors:
+      size_bytes: 1742660596
+      sha256: 5b549dd61adb2f6c6b5cb95bda13f40f5e31556b4e6c755edc0ca6f011c68fb0
+measured_resources:
+  minibinder_2rep_wall_time_sec: 176.66
+  minibinder_peak_job_vram_mb: 3268
+  vhh_2rep_wall_time_sec: 204.26
+  vhh_peak_job_vram_mb: 3746
+  vhh_framework_ca_rmsd_A: [0.189, 0.185]
+  single_design_wall_time_sec_by_node:
+    rtai-node-1: 75.43
+    rtai-node-2: 81.17
+    rtai-node-3: 88.49
+    rtai-node-95: 113.9
+  validated_nodes:
+    - rtai-node-1
+    - rtai-node-2
+    - rtai-node-3
+    - rtai-node-94
+    - rtai-node-95
+inference:
+  recycle_strategy: thinking_medium
+  batch_size: 1
+  compile_lengths: null
+  disable_metrics: true
+notes:
+  - Sequence-structure co-design flow-matching model for binders and VHH/nanobodies.
+  - Discontinuous target chains must be split into peptide-bonded fragment chains before AtomWorks PDB->CIF conversion to satisfy index_group_molecule_must_be_connected.
+  - Target fragments receive C_CRDGRP group 1, C_SEQ true, and C_HOT true on mapped hotspots; VHH framework receives C_CRDGRP group 2 and C_SEQ true so framework docks as a rigid body (~0.19 A CA RMSD) while CDR loops co-design onto hotspots.

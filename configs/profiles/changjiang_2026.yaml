@@ -1,0 +1,111 @@
+profile_id: changjiang_2026
+campaign: changjiang_2026
+kind: competition
+display_name: 长江杯 AI 蛋白质设计 2026
+description: 七靶点竞争蛋白设计竞赛配置（VHH / minibinder 双赛道、短清单协议与对照评价窗）
+target_mode: preset
+allowed_molecule_types:
+  - VHH
+  - minibinder
+enabled_stages: [S0, S1, S2, S3, S4, S5, S6, S7]
+generator_map:
+  VHH: [bindcraft2, rfd4_proteina, ppiflow, rfantibody]
+  minibinder: [bindcraft2, rfd4_proteina, ppiflow, rfdiffusion]
+primary_generator_share: 0.50
+rules_source: https://aiprotein.sjtu.edu.cn/rules
+rules_checked_at: '2026-11-09'
+targets_source: https://aiprotein.sjtu.edu.cn/targets
+reference_structure_role: illustrative_identity_and_geometry_not_official_prediction_stoichiometry
+evaluation_label: contest_aligned_local
+shortlist_policy: changjiang_shortlist_v2
+prompt_overlay: >-
+  Competition profile changjiang_2026: 7 preset human therapeutic targets under VHH (100-150 aa)
+  or minibinder (40-100 aa) tracks with ipsae_min contest-aligned local evaluation and shortlist v2 controls.
+protocol:
+  model: esmfold2_full
+  variant: full_msa
+  optimization_mode: 'off'
+  official_weight_version: null
+  official_seed: null
+  local_seed: 42
+  samples: 1
+  target_msa: true
+  binder_msa: false
+  templates: false
+  primary_metric: ipsae_min
+  actual_competition_endpoint: measured_K_D
+  max_export: 20
+  calibrated_thresholds: {}
+targets:
+  EGFR:
+    uniprot_id: P00533-1
+    species: Homo sapiens
+    molecule_type: VHH
+    construct_range: [1, 645]
+    reference_pdb: 6ARU
+    reference_chains: [A]
+    assay_pH: 6.0
+    binder_length_range: [100, 150]
+  TL1A:
+    uniprot_id: O95150
+    species: Homo sapiens
+    molecule_type: minibinder
+    construct_range: [72, 251]
+    reference_pdb: 2RE9
+    reference_chains: [A, B, C]
+    binder_length_range: [40, 100]
+  TNFA:
+    display_name: TNF-α
+    uniprot_id: P01375
+    species: Homo sapiens
+    molecule_type: VHH
+    construct_range: [77, 233]
+    reference_pdb: 1TNF
+    reference_chains: [A, B, C]
+    binder_length_range: [100, 150]
+  GLP1R:
+    display_name: GLP-1R
+    uniprot_id: P43220
+    species: Homo sapiens
+    molecule_type: VHH
+    construct_range: [24, 432]
+    reference_pdb: 6X18
+    reference_chains: [R]
+    reference_chain_namespace: auth_asym_id
+    functional_requirement: agonist
+    function_evidence_policy: structure_confidence_does_not_establish_agonism
+    binder_length_range: [100, 150]
+  TFR1:
+    display_name: TfR1 (CD71)
+    uniprot_id: P02786
+    species: Homo sapiens
+    molecule_type: VHH
+    construct_range: [89, 760]
+    reference_pdb: 11QC
+    reference_chains: [A, B]
+    binder_length_range: [100, 150]
+  TNFR1:
+    display_name: TNFR1 (TNFRSF1A)
+    uniprot_id: P19438-1
+    species: Homo sapiens
+    molecule_type: VHH
+    construct_range: [30, 211]
+    reference_pdb: 9S3I
+    reference_chains: [A]
+    binder_length_range: [100, 150]
+  IL7RA:
+    display_name: IL-7Rα (CD127)
+    uniprot_id: P16871-1
+    species: Homo sapiens
+    molecule_type: minibinder
+    construct_range: [21, 239]
+    reference_pdb: 3DI3
+    reference_chains: [B]
+    binder_length_range: [40, 100]
+canary:
+  epitopes: 2
+  backbones_per_epitope: 2
+  sequences_per_backbone: 2
+  max_redesign_rounds: 3
+  max_new_sequences_per_redesign: 24
+  max_crosschecks_per_target: 1

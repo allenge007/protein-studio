@@ -1,0 +1,41 @@
+# Native Biohub esm 26b0bc2b + Transformers ef32577f. Install those sources with --no-deps.
+# CUDA 12.4 / PyTorch 2.6 is a compatibility candidate until real inference succeeds.
+torch==2.6.0
+numpy==2.2.6
+ipython
+einops
+biotite>=1.0.0
+rdkit
+msgpack-numpy
+biopython
+scikit-learn
+brotli
+attrs
+pandas
+cloudpathlib
+httpx
+tenacity
+zstd
+ipywidgets
+py3dmol
+pydssp
+boto3
+pygtrie
+dna_features_viewer
+accelerate
+# Transformers fork's required dependencies, without replacing it by a PyPI release.
+filelock
+huggingface-hub>=0.34.0,<1.0
+packaging
+pyyaml
+regex
+requests
+tokenizers>=0.22.0,<=0.23.0
+safetensors>=0.4.3
+tqdm>=4.27
+# Build dependencies for pinned source packages, including the NumPy 2 DockQ fork.
+setuptools
+wheel
+cython==3.0.12
+networkx
+parallelbar

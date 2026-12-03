@@ -1,0 +1,52 @@
+{
+  "contract": "s2_target_side_contact_v1",
+  "source": "runs/changjiang_2026/TNFA/2026-11-11_02/2_subagent_tasks/R-006/attempt_01/work/conformance_probe.json (re-materialized; R-005 per-pair artifact is unreadable)",
+  "reference_sha256": "c0bbb0c003ee9d828905f035aea59337a2d814ffec45efec372a73de297c87ca",
+  "epitope_id": "TNFA-v1-E2a",
+  "backbones": {
+    "TNFA-v1-E2a-b01": {
+      "parent_backbone_id": "2b051b3b-da74-5742-90d7-f7c46969b397",
+      "per_prototmer": {
+        "A": {
+          "min_all_binder_A": 1.9304,
+          "min_design_positions_A": 1.9304,
+          "pairs_lt_1.5A_all_binder": 0,
+          "pairs_lt_2.0A_all_binder": 1,
+          "declared_contacts_lt_4.5A": [96, 99, 108, 141, 218, 219, 220, 221],
+          "hotspot_contacts_lt_4.5A": [96, 99, 141, 221]
+        },
+        "B": {"min_all_binder_A": 20.2035, "min_design_positions_A": 20.2035},
+        "C": {"min_all_binder_A": 7.5365, "min_design_positions_A": 8.217}
+      },
+      "transform_spread_A": {"A": 0.0, "B": 0.068, "C": 0.048},
+      "pose_to_target_det": {"A": 1.0000000000000009, "B": 0.9999999999999996, "C": 0.9999999999999998},
+      "pose_to_target_ca_rmsd_A": {"A": 0.1348, "B": 0.1128, "C": 0.1296}
+    },
+    "TNFA-v1-E2a-b02": {
+      "parent_backbone_id": "b61e259d-ace8-509a-95c5-3059fe92a3d3",
+      "per_prototmer": {
+        "A": {
+          "min_all_binder_A": 0.8507,
+          "min_design_positions_A": 1.868,
+          "pairs_lt_1.5A_all_binder": 3,
+          "pairs_lt_2.0A_all_binder": 6,
+          "declared_contacts_lt_4.5A": [97, 141, 143, 218, 219, 220, 221],
+          "hotspot_contacts_lt_4.5A": [97, 141, 143, 221]
+        },
+        "B": {"min_all_binder_A": 20.7416, "min_design_positions_A": 20.7416},
+        "C": {"min_all_binder_A": 9.0861, "min_design_positions_A": 9.0861}
+      },
+      "transform_spread_A": {"A": 0.0, "B": 0.063, "C": 0.051},
+      "pose_to_target_det": {"A": 1.0000000000000007, "B": 1.0, "C": 0.9999999999999996},
+      "pose_to_target_ca_rmsd_A": {"A": 0.1271, "B": 0.1109, "C": 0.1303}
+    }
+  },
+  "unplaced_min_all_binder_A": {"b01": 26.817, "b02": 36.002},
+  "steric_cutoff_A": 2.0,
+  "admission": {
+    "action": "hold",
+    "binder_scope": "all_binder",
+    "expected_status": "HOLD",
+    "expected_reason": "target_side_steric_penetration_lt_2.0A"
+  }
+}

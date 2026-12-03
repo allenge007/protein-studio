@@ -1,0 +1,1604 @@
+/* ═══════════════════════════════════════════════════════════════════════
+   Horon Knowledge Graph — 100% Unified Protein Studio Design System
+   Uses Protein Studio's native obsidian/slate/cobalt/emerald/amber tokens
+   (var(--card), var(--subsurface), var(--border), var(--primary), etc.)
+   so the memory graph blends seamlessly with Workbench, Targets & RSI.
+   ═══════════════════════════════════════════════════════════════════════ */
+
+.horon-root {
+  --h-surface: var(--card);
+  --h-canvas: var(--subsurface);
+  --h-elevated: var(--popover);
+  --h-sunken: var(--muted);
+  --h-hover: var(--accent);
+  --h-border: var(--border);
+  --h-border-strong: var(--border-strong);
+  --h-fg: var(--foreground);
+  --h-fg-muted: var(--muted-foreground);
+  --h-primary: var(--primary);
+
+  --h-guard: #d97706;
+  --h-guard-soft: rgba(217, 119, 6, 0.12);
+  --h-guard-border: rgba(217, 119, 6, 0.36);
+
+  --h-sensor: #0284c7;
+  --h-sensor-soft: rgba(2, 132, 199, 0.12);
+  --h-sensor-border: rgba(2, 132, 199, 0.36);
+
+  --h-recipe: #059669;
+  --h-recipe-soft: rgba(5, 150, 105, 0.12);
+  --h-recipe-border: rgba(5, 150, 105, 0.36);
+
+  --h-principle: #2563eb;
+  --h-principle-soft: rgba(37, 99, 235, 0.11);
+  --h-principle-border: rgba(37, 99, 235, 0.34);
+
+  --h-diag: #7c3aed;
+  --h-diag-soft: rgba(124, 58, 237, 0.11);
+  --h-diag-border: rgba(124, 58, 237, 0.34);
+
+  --h-dot: rgba(15, 23, 42, 0.09);
+  --h-glow: rgba(37, 99, 235, 0.05);
+  --h-shadow-card: 0 2px 10px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --h-shadow-float: 0 12px 36px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+
+  --h-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: clamp(540px, calc(100dvh - 208px), 780px);
+  border-radius: 12px;
+  border: 1px solid var(--h-border);
+  overflow: hidden;
+  background: var(--h-surface);
+  color: var(--h-fg);
+}
+
+.dark .horon-root,
+.horon-root.is-dark {
+  --h-guard: #f59e0b;
+  --h-guard-soft: rgba(245, 158, 11, 0.14);
+  --h-guard-border: rgba(245, 158, 11, 0.42);
+
+  --h-sensor: #38bdf8;
+  --h-sensor-soft: rgba(56, 189, 248, 0.14);
+  --h-sensor-border: rgba(56, 189, 248, 0.42);
+
+  --h-recipe: #10b981;
+  --h-recipe-soft: rgba(16, 185, 129, 0.14);
+  --h-recipe-border: rgba(16, 185, 129, 0.42);
+
+  --h-principle: #60a5fa;
+  --h-principle-soft: rgba(59, 130, 246, 0.15);
+  --h-principle-border: rgba(59, 130, 246, 0.42);
+
+  --h-diag: #a78bfa;
+  --h-diag-soft: rgba(167, 139, 250, 0.15);
+  --h-diag-border: rgba(167, 139, 250, 0.42);
+
+  --h-dot: rgba(255, 255, 255, 0.075);
+  --h-glow: rgba(59, 130, 246, 0.08);
+  --h-shadow-card: 0 4px 16px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --h-shadow-float: 0 18px 48px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+
+/* ── Top Bar (Unified Protein Studio Panel Toolbar) ───────────────────── */
+
+.horon-root .horon-topbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 52px;
+  padding: 8px 16px;
+  background: var(--h-surface);
+  border-bottom: 1px solid var(--h-border);
+  flex-shrink: 0;
+  z-index: 90;
+}
+
+.horon-root .horon-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.horon-root .horon-topbar-center {
+  flex: 1;
+  min-width: 220px;
+  max-width: 520px;
+}
+
+.horon-root .horon-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.horon-root .horon-jev-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--h-border);
+  background: var(--h-canvas);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--h-fg-muted);
+  white-space: nowrap;
+}
+
+.horon-root .horon-jev-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--h-fg-muted);
+}
+
+.horon-root .horon-jev-dot.is-live {
+  background: var(--h-recipe);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--h-recipe) 22%, transparent);
+}
+
+/* ── Search + SAG2-JEV Bar ────────────────────────────────────────────── */
+
+.horon-root .horon-search-form {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.horon-root .horon-search-box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.horon-root .horon-search-ico {
+  position: absolute;
+  top: 50%;
+  left: 11px;
+  transform: translateY(-50%);
+  color: var(--h-fg-muted);
+  pointer-events: none;
+}
+
+.horon-root .horon-search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 32px 0 32px;
+  border: 1px solid var(--h-border-strong);
+  background: var(--h-canvas);
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--h-fg);
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
+}
+
+.horon-root .horon-search-input::placeholder {
+  color: var(--h-fg-muted);
+}
+
+.horon-root .horon-search-input:focus {
+  border-color: var(--h-primary);
+  background: var(--h-elevated);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--h-primary) 16%, transparent);
+}
+
+.horon-root .horon-search-kbd {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--h-fg-muted);
+  border: 1px solid var(--h-border-strong);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+.horon-root .horon-search-box:focus-within .horon-search-kbd {
+  display: none;
+}
+
+.horon-root .horon-search-clear {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--h-fg-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.horon-root .horon-search-clear:hover {
+  background: var(--h-sunken);
+  color: var(--h-fg);
+}
+
+.horon-root .horon-dropdown {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 0;
+  width: max(100%, 440px);
+  max-width: min(560px, 86vw);
+  padding: 6px;
+  background: var(--h-elevated);
+  border: 1px solid var(--h-border-strong);
+  border-radius: 10px;
+  max-height: 360px;
+  overflow-y: auto;
+  z-index: 200;
+  box-shadow: var(--h-shadow-float);
+}
+
+.horon-root .horon-dropdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  color: var(--h-fg-muted);
+  border-bottom: 1px solid var(--h-border);
+  margin-bottom: 4px;
+}
+
+.horon-root .horon-dropdown-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: background-color 0.12s;
+}
+
+.horon-root .horon-dropdown-item:hover {
+  background: var(--h-hover);
+}
+
+.horon-root .horon-dropdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.horon-root .horon-dropdown-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--h-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.horon-root .horon-dropdown-tag {
+  font-size: 11px;
+  color: var(--h-fg-muted);
+  flex-shrink: 0;
+}
+
+.horon-root .horon-dropdown-sub {
+  font-size: 11.5px;
+  color: var(--h-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Single-Line Recall Strip (Sits calmly below topbar) ──────────────── */
+
+.horon-root .horon-recall-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--h-canvas);
+  border-bottom: 1px solid var(--h-border);
+  font-size: 12px;
+  color: var(--h-fg-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.horon-root .horon-recall-strip.is-err {
+  color: #ef4444;
+}
+
+.horon-root .horon-recall-hit-btn {
+  border: 1px solid var(--h-border-strong);
+  background: var(--h-surface);
+  color: var(--h-fg);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.horon-root .horon-recall-hit-btn:hover,
+.horon-root .horon-recall-hit-btn.active {
+  border-color: var(--h-primary);
+  background: var(--h-hover);
+}
+
+.horon-root .horon-recall-hit-btn b {
+  color: var(--h-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.horon-root .horon-recall-toggle {
+  border: 1px solid var(--h-border-strong);
+  background: var(--h-surface);
+  color: var(--h-fg-muted);
+  border-radius: 6px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s, color 0.14s;
+}
+
+.horon-root .horon-recall-toggle:hover {
+  color: var(--h-fg);
+  border-color: var(--h-primary);
+}
+
+.horon-root .horon-recall-toggle.is-on {
+  background: color-mix(in srgb, var(--h-primary) 16%, var(--h-surface));
+  border-color: var(--h-primary);
+  color: var(--h-primary);
+  font-weight: 600;
+}
+
+/* ── Compact Scope & Density Filter Bar (36px) ────────────────────────── */
+
+.horon-root .horon-filterbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px;
+  background: color-mix(in srgb, var(--h-surface) 84%, var(--h-canvas));
+  border-bottom: 1px solid var(--h-border);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+.horon-root .horon-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.horon-root .horon-filter-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--h-border-strong);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+.horon-root .horon-filter-pill {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h-fg-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.horon-root .horon-filter-pill:hover {
+  color: var(--h-fg);
+  background: var(--h-sunken);
+}
+
+.horon-root .horon-filter-pill.is-active {
+  background: var(--h-hover);
+  border-color: color-mix(in srgb, var(--h-primary) 42%, transparent);
+  color: var(--h-primary);
+  font-weight: 600;
+}
+
+.horon-root .horon-filter-select {
+  height: 24px;
+  padding: 0 22px 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--h-border-strong);
+  background: var(--h-surface);
+  color: var(--h-fg);
+  font-size: 11.5px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+}
+
+.horon-root .horon-filter-select:focus {
+  border-color: var(--h-primary);
+}
+
+.horon-root .horon-tier-badge {
+  font-size: 11px;
+  color: var(--h-fg-muted);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--h-sunken);
+  border: 1px solid var(--h-border);
+  white-space: nowrap;
+}
+
+/* ── Interactive Graph Stage (Studio Dot-Grid Workbench) ──────────────── */
+
+.horon-root .horon-workspace {
+  position: relative;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--h-canvas);
+}
+
+.horon-root .studio-graph-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  background-color: var(--h-canvas);
+  background-image: radial-gradient(circle, var(--h-dot) 1.15px, transparent 1.5px);
+  background-size: 24px 24px;
+}
+
+.horon-root .studio-graph-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 68% 58% at 48% 46%, var(--h-glow) 0%, transparent 100%);
+  pointer-events: none;
+}
+
+.horon-root .studio-graph-stage:active {
+  cursor: grabbing;
+}
+
+.horon-root .studio-graph-shift {
+  position: absolute;
+  inset: 0;
+  transition: transform 360ms var(--h-ease);
+}
+
+.horon-root .studio-graph-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── Curved Animated SVG Edges (TopologyLinks DNA) ────────────────────── */
+
+.horon-root .studio-graph-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.horon-root .hg-edge-base {
+  fill: none;
+  stroke: rgba(100, 116, 139, 0.36);
+  stroke-width: 1.45;
+  opacity: 0.78;
+  transition: opacity 0.2s, stroke 0.2s, stroke-width 0.2s;
+}
+
+.dark .horon-root .hg-edge-base,
+.horon-root.is-dark .hg-edge-base {
+  stroke: rgba(148, 163, 184, 0.34);
+  opacity: 0.85;
+}
+
+.horon-root .hg-edge-base.hg-cluster-edge {
+  opacity: 0.32;
+}
+
+.horon-root .hg-edge-base.hg-cluster-edge.is-active {
+  opacity: 0.88;
+}
+
+.horon-root .hg-edge-base.is-dimmed {
+  opacity: 0.1;
+}
+
+.horon-root .hg-edge-base.is-active {
+  stroke: var(--h-primary);
+  stroke-width: 1.9;
+  opacity: 0.85;
+  stroke-dasharray: 6 6;
+  animation: flow 1.5s linear infinite;
+}
+
+.horon-root .hg-edge-track {
+  fill: none;
+  stroke: var(--h-primary);
+  stroke-width: 2.2;
+  opacity: 0.14;
+}
+
+.horon-root .hg-edge-inhibit {
+  fill: none;
+  stroke: var(--h-guard);
+  stroke-width: 1.8;
+  opacity: 0.78;
+  stroke-dasharray: 5 5;
+  animation: flow 2.4s linear infinite;
+  transition: opacity 0.2s;
+}
+
+.horon-root .hg-edge-inhibit.is-released {
+  stroke: var(--h-recipe);
+  opacity: 0.92;
+  animation: flow 1.3s linear infinite;
+}
+
+.horon-root .hg-edge-inhibit.is-dimmed {
+  opacity: 0.18;
+}
+
+.horon-root .hg-edge-pill-bg {
+  fill: var(--h-elevated);
+  stroke: var(--h-border-strong);
+  stroke-width: 1;
+  rx: 6;
+  ry: 6;
+}
+
+.horon-root .hg-edge-pill-bg.is-guard {
+  stroke: var(--h-guard-border);
+}
+
+.horon-root .hg-edge-pill-bg.is-released {
+  stroke: var(--h-recipe-border);
+}
+
+.horon-root .hg-edge-pill-text {
+  font-size: 10.5px;
+  font-weight: 600;
+  fill: var(--h-guard);
+  text-anchor: middle;
+  dominant-baseline: middle;
+  user-select: none;
+}
+
+.horon-root .hg-edge-pill-text.is-released {
+  fill: var(--h-recipe);
+}
+
+/* ── Sleek Protein Studio Concept Node Cards (No Ugly Circles/Squares!) ── */
+
+.horon-root .hg-node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 10;
+  width: 244px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--h-border-strong);
+  background: var(--h-surface);
+  box-shadow: var(--h-shadow-card);
+  cursor: grab;
+  user-select: none;
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.2s ease,
+    opacity 0.2s ease,
+    background-color 0.18s ease;
+}
+
+.horon-root .hg-node:hover {
+  border-color: color-mix(in srgb, var(--h-primary) 55%, var(--h-border-strong));
+  background: var(--h-elevated);
+  z-index: 25;
+}
+
+.horon-root .hg-node:active {
+  cursor: grabbing;
+}
+
+.horon-root .hg-node.is-selected {
+  border-color: var(--h-primary);
+  background: var(--h-elevated);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--h-primary) 26%, transparent),
+    var(--h-shadow-card);
+  z-index: 26;
+}
+
+.horon-root .hg-node.is-lit {
+  border-color: var(--h-primary);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--h-primary) 28%, transparent),
+    0 0 24px color-mix(in srgb, var(--h-primary) 24%, transparent),
+    var(--h-shadow-card);
+  z-index: 22;
+}
+
+.horon-root .hg-node.is-lit.kind-guard {
+  border-color: var(--h-guard);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--h-guard) 28%, transparent),
+    0 0 24px color-mix(in srgb, var(--h-guard) 22%, transparent),
+    var(--h-shadow-card);
+}
+
+.horon-root .hg-node.is-dimmed {
+  opacity: 0.36;
+}
+
+.horon-root .hg-node.is-dimmed:hover {
+  opacity: 0.96;
+}
+
+.horon-root .hg-node.is-focal {
+  width: 280px;
+  padding: 13px 15px;
+  border-width: 1.5px;
+  border-color: var(--h-primary);
+  background: var(--h-elevated);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--h-primary) 20%, transparent),
+    var(--h-shadow-float);
+  cursor: pointer;
+  z-index: 18;
+}
+
+.horon-root .hg-node.is-assoc {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--h-surface) 90%, var(--h-canvas));
+}
+
+.horon-root .hg-node.is-assoc:hover {
+  border-style: solid;
+  background: var(--h-elevated);
+}
+
+.horon-root .hg-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.horon-root .hg-node-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.horon-root .hg-node-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.horon-root .hg-node-icon.tone-guard {
+  background: var(--h-guard-soft);
+  color: var(--h-guard);
+}
+
+.horon-root .hg-node-icon.tone-sensor {
+  background: var(--h-sensor-soft);
+  color: var(--h-sensor);
+}
+
+.horon-root .hg-node-icon.tone-recipe {
+  background: var(--h-recipe-soft);
+  color: var(--h-recipe);
+}
+
+.horon-root .hg-node-icon.tone-principle {
+  background: var(--h-principle-soft);
+  color: var(--h-principle);
+}
+
+.horon-root .hg-node-icon.tone-diag {
+  background: var(--h-diag-soft);
+  color: var(--h-diag);
+}
+
+.horon-root .hg-node-role {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--h-fg-muted);
+  white-space: nowrap;
+}
+
+.horon-root .hg-node-score {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--h-primary) 18%, transparent);
+  color: var(--h-primary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.horon-root .hg-node.kind-guard .hg-node-score {
+  background: var(--h-guard-soft);
+  color: var(--h-guard);
+}
+
+.horon-root .hg-node-target {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--h-border);
+  background: var(--h-canvas);
+  color: var(--h-fg-muted);
+  flex-shrink: 0;
+}
+
+.horon-root .hg-node-name {
+  display: block;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--h-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.horon-root .hg-node.is-focal .hg-node-name {
+  font-size: 13.5px;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.horon-root .hg-node-desc {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--h-fg-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.horon-root .hg-node.is-focal .hg-node-desc {
+  font-size: 12px;
+  -webkit-line-clamp: 3;
+}
+
+/* ── Compact Pill LOD (25..100+ nodes or zoomed out) ──────────────────── */
+
+.horon-root .hg-node.is-compact {
+  width: 204px;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+
+.horon-root .hg-compact-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.horon-root .hg-compact-row .hg-node-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.horon-root .hg-compact-row .hg-node-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+/* ── Cluster Hub Cards (50..500+ nodes target/domain aggregation) ─────── */
+
+.horon-root .hg-cluster-node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 12;
+  width: 264px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--h-border-strong);
+  background: var(--h-surface);
+  box-shadow:
+    0 5px 0 -2px var(--h-canvas),
+    0 5px 0 -1px var(--h-border-strong),
+    var(--h-shadow-card);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.18s ease, box-shadow 0.2s ease, background-color 0.18s ease;
+}
+
+.horon-root .hg-cluster-node:hover {
+  border-color: var(--h-primary);
+  background: var(--h-elevated);
+  z-index: 26;
+}
+
+.horon-root .hg-cluster-node.is-lit {
+  border-color: var(--h-primary);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--h-primary) 26%, transparent),
+    0 0 24px color-mix(in srgb, var(--h-primary) 20%, transparent),
+    0 5px 0 -2px var(--h-canvas),
+    0 5px 0 -1px var(--h-primary),
+    var(--h-shadow-card);
+}
+
+.horon-root .hg-cluster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.horon-root .hg-cluster-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--h-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.horon-root .hg-cluster-count {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 650;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--h-sunken);
+  border: 1px solid var(--h-border);
+  color: var(--h-fg);
+  flex-shrink: 0;
+}
+
+.horon-root .hg-cluster-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11px;
+  color: var(--h-fg-muted);
+  margin-bottom: 7px;
+}
+
+.horon-root .hg-cluster-lit {
+  color: var(--h-primary);
+  font-weight: 600;
+}
+
+.horon-root .hg-cluster-samples {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--h-border);
+}
+
+.horon-root .hg-cluster-sample {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--h-fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.horon-root .hg-cluster-more {
+  font-size: 10.5px;
+  color: var(--h-primary);
+  font-weight: 500;
+  margin-top: 1px;
+}
+
+/* ── Bottom Legend & Controls (Unified Studio Glass) ──────────────────── */
+
+.horon-root .hg-legend {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--h-border);
+  background: color-mix(in srgb, var(--h-surface) 90%, transparent);
+  backdrop-filter: blur(10px);
+  font-size: 11.5px;
+  color: var(--h-fg-muted);
+  pointer-events: none;
+}
+
+.horon-root .hg-lg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.horon-root .hg-lg-item strong {
+  color: var(--h-fg);
+  font-weight: 600;
+}
+
+.horon-root .hg-lg-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--h-border-strong);
+}
+
+.horon-root .hg-controls {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--h-border);
+  background: color-mix(in srgb, var(--h-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  transition: right 360ms var(--h-ease);
+}
+
+.horon-root .hg-controls button {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--h-fg-muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background-color 0.14s, color 0.14s;
+}
+
+.horon-root .hg-controls button:hover {
+  background: var(--h-sunken);
+  color: var(--h-fg);
+}
+
+.horon-root .hg-back-btn {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--h-border-strong);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--h-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--h-fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.horon-root .hg-back-btn:hover {
+  border-color: var(--h-primary);
+  background: var(--h-elevated);
+}
+
+.horon-root .hg-flow-hint {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--h-border);
+  background: color-mix(in srgb, var(--h-surface) 90%, transparent);
+  backdrop-filter: blur(10px);
+  font-size: 11.5px;
+  color: var(--h-fg-muted);
+  pointer-events: none;
+}
+
+/* ── Resizable Floating Inspector Sheet (Protein Studio Native Surface) ── */
+
+.horon-root .inspector {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  max-width: calc(100% - 20px);
+  background: color-mix(in srgb, var(--h-surface) 96%, transparent);
+  backdrop-filter: blur(16px);
+  border: 1px solid var(--h-border-strong);
+  border-radius: 11px;
+  box-shadow: var(--h-shadow-float);
+  z-index: 80;
+  transform: translateX(calc(100% + 24px));
+  visibility: hidden;
+  transition:
+    transform 340ms var(--h-ease),
+    visibility 0s linear 340ms;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.horon-root .inspector.open {
+  transform: none;
+  visibility: visible;
+  transition:
+    transform 340ms var(--h-ease),
+    visibility 0s;
+}
+
+.horon-root .inspector-resize-handle {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  cursor: ew-resize;
+  z-index: 5;
+}
+
+.horon-root .inspector-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  width: 3px;
+  height: 40px;
+  margin-top: -20px;
+  border-radius: 999px;
+  background: var(--h-border-strong);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.horon-root .inspector-resize-handle:hover::after,
+.horon-root .inspector-resize-handle:active::after {
+  opacity: 1;
+}
+
+.horon-root .inspector-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 14px 13px 20px;
+  border-bottom: 1px solid var(--h-border);
+  flex-shrink: 0;
+}
+
+.horon-root .inspector-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.horon-root .inspector-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.38;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color: var(--h-fg);
+  word-break: break-word;
+}
+
+.horon-root .inspector-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--h-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.horon-root .meta-role {
+  font-weight: 600;
+}
+
+.horon-root .meta-role.kind-sensor {
+  color: var(--h-sensor);
+}
+
+.horon-root .meta-role.kind-guard {
+  color: var(--h-guard);
+}
+
+.horon-root .meta-role.kind-plain {
+  color: var(--h-recipe);
+}
+
+.horon-root .meta-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.horon-root .meta-lamp {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--h-fg-muted);
+}
+
+.horon-root .meta-state.is-lit {
+  color: var(--h-primary);
+  font-weight: 600;
+}
+
+.horon-root .meta-state.is-lit .meta-lamp {
+  background: var(--h-primary);
+  border-color: var(--h-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--h-primary) 26%, transparent);
+}
+
+.horon-root .inspector-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.horon-root .inspector-focus-btn {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--h-border-strong);
+  border-radius: 6px;
+  background: var(--h-canvas);
+  color: var(--h-fg);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.horon-root .inspector-focus-btn:hover {
+  border-color: var(--h-primary);
+  background: var(--h-hover);
+}
+
+.horon-root .inspector-close {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--h-fg-muted);
+  cursor: pointer;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  transition: color 0.12s, background-color 0.12s;
+}
+
+.horon-root .inspector-close:hover {
+  color: var(--h-fg);
+  background: var(--h-sunken);
+}
+
+.horon-root .inspector-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 14px;
+}
+
+.horon-root .inspector-section {
+  padding: 14px 20px;
+}
+
+.horon-root .inspector-section + .inspector-section {
+  border-top: 1px solid var(--h-border);
+}
+
+.horon-root .section-label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--h-fg-muted);
+  margin: 0 0 7px;
+}
+
+.horon-root .inspector-when-to-read {
+  font-size: 13px;
+  color: var(--h-fg);
+  line-height: 1.65;
+  padding-left: 10px;
+  border-left: 2px solid var(--h-primary);
+}
+
+.horon-root .chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.horon-root .chip {
+  padding: 2px 8px;
+  background: var(--h-sunken);
+  border: 1px solid var(--h-border);
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--h-fg-muted);
+}
+
+.horon-root .chip-tag {
+  color: var(--h-fg);
+}
+
+.horon-root .chip-link {
+  cursor: pointer;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.horon-root .chip-danger {
+  background: var(--h-guard-soft);
+  border-color: var(--h-guard-border);
+  color: var(--h-guard);
+}
+
+.horon-root .chip-chain {
+  background: var(--h-sensor-soft);
+  border-color: var(--h-sensor-border);
+  color: var(--h-sensor);
+}
+
+.horon-root .hook-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.horon-root .hook-card {
+  border: 1px solid var(--h-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--h-canvas);
+}
+
+.horon-root .hook-event {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.horon-root .event-type {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--h-sensor);
+}
+
+.horon-root .hook-tool {
+  font-size: 11.5px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  background: var(--h-sunken);
+  border: 1px solid var(--h-border);
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--h-fg);
+  word-break: break-all;
+}
+
+.horon-root .hook-pattern {
+  font-size: 12px;
+  margin-top: 8px;
+  color: var(--h-fg-muted);
+}
+
+.horon-root .hook-pattern code {
+  display: block;
+  margin-top: 3px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--h-fg);
+  background: var(--h-sunken);
+  border: 1px solid var(--h-border);
+  padding: 5px 8px;
+  border-radius: 5px;
+  word-break: break-all;
+}
+
+.horon-root .field-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--h-fg-muted);
+  margin-bottom: 2px;
+}
+
+.horon-root .field-content {
+  font-size: 13px;
+  line-height: 1.72;
+  color: var(--h-fg);
+  word-break: break-word;
+}
+
+.horon-root .suggestion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -8px;
+}
+
+.horon-root .suggestion-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.horon-root .suggestion-item:hover {
+  background: var(--h-hover);
+}
+
+.horon-root .suggestion-name {
+  color: var(--h-fg-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.horon-root .suggestion-item:hover .suggestion-name {
+  color: var(--h-fg);
+}
+
+.horon-root .suggestion-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--h-sunken);
+  overflow: hidden;
+}
+
+.horon-root .suggestion-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--h-primary);
+  opacity: 0.72;
+}
+
+.horon-root .inspector-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--h-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.horon-root .inspector-stats strong {
+  color: var(--h-fg);
+  font-weight: 600;
+}
+
+.horon-root .md-content p {
+  margin: 0 0 10px;
+}
+
+.horon-root .md-content > *:last-child {
+  margin-bottom: 0;
+}
+
+.horon-root .md-content code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: var(--h-sunken);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+/* ── Audit Tab (Native Studio Tables) ─────────────────────────────────── */
+
+.horon-root .horon-audit-scroll {
+  width: 100%;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.horon-root.is-audit {
+  height: auto;
+  min-height: clamp(540px, calc(100dvh - 208px), 780px);
+  overflow: visible;
+}
+
+.horon-root.is-audit .horon-workspace {
+  flex: 1 0 auto;
+  overflow: visible;
+}
+
+.horon-root .horon-audit-card {
+  flex-shrink: 0;
+  background: var(--h-surface);
+  border: 1px solid var(--h-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.horon-root .horon-audit-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--h-border);
+}
+
+.horon-root .horon-audit-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--h-fg);
+}
+
+.horon-root .horon-audit-head span {
+  font-size: 11.5px;
+  color: var(--h-fg-muted);
+}
+
+.horon-root .horon-audit-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.horon-root .horon-audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.horon-root .horon-audit-table th {
+  text-align: left;
+  padding: 9px 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--h-fg-muted);
+  background: var(--h-canvas);
+  border-bottom: 1px solid var(--h-border);
+  white-space: nowrap;
+}
+
+.horon-root .horon-audit-table td {
+  padding: 10px 14px;
+  color: var(--h-fg-muted);
+  border-bottom: 1px solid var(--h-border);
+  vertical-align: middle;
+}
+
+.horon-root .horon-audit-table th.is-num,
+.horon-root .horon-audit-table td.is-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  width: 1%;
+}
+
+.horon-root .horon-audit-table td.is-nowrap {
+  white-space: nowrap;
+  width: 1%;
+}
+
+.horon-root .horon-audit-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.horon-root .horon-audit-table tbody tr.is-clickable {
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.horon-root .horon-audit-table tbody tr.is-clickable:hover {
+  background: var(--h-hover);
+}
+
+.horon-root .horon-audit-name {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-weight: 600;
+  color: var(--h-fg);
+  white-space: nowrap;
+}
+
+.horon-root .horon-audit-empty {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--h-fg-muted);
+}

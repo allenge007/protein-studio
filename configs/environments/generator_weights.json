@@ -1,0 +1,7 @@
+{
+  "provenance": "Official RFantibody include/download_weights.sh and RFdiffusion README; complete HTTPS downloads and SHA-256 recorded on RTAI on 2026-11-03.",
+  "artifacts": [
+    {"path": "RFdiffusion_Ab.pt", "url": "https://files.ipd.uw.edu/pub/RFantibody/RFdiffusion_Ab.pt", "size_bytes": 483452922, "sha256": "736c18ae8e867ed505d19853fa5380514ff439675d002ff3a73c7287acf07e3c"},
+    {"path": "Complex_base_ckpt.pt", "url": "https://files.ipd.uw.edu/pub/RFdiffusion/e29311f6f1bf1af907f9ef9f44b8328b/Complex_base_ckpt.pt", "size_bytes": 483619179, "sha256": "76e4e260aefee3b582bd76b77ab95d2592e64f00c51bf344968ab9239f3250bc"}
+  ]
+}
