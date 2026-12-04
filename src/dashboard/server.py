@@ -332,29 +332,39 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
     ready_envs: list[str] = []
     source = "offline"
     hub_reachable = False
+    hub_errors: list[str] = []
 
     # 1. Try local compute-hub using non-blocking cached telemetry (refresh=False) and resilient timeout
     try:
         from src.compute.hub_client import ComputeHubClient
 
         client = ComputeHubClient(base_url=hub_url, token_file=hub_token_file, timeout=6.0)
-        if client.is_reachable():
+        try:
+            health_ok = bool(client.health().get("ok"))
+        except Exception as exc:
+            health_ok = False
+            hub_errors.append(f"health: {str(exc)[-150:]}")
+
+        if health_ok:
             hub_reachable = True
             source = "compute_hub"
             try:
                 gpus = client.list_gpus(refresh=False)
-            except Exception:
+            except Exception as exc:
                 gpus = []
+                hub_errors.append(f"list_gpus: {str(exc)[-150:]}")
             if not gpus:
                 try:
                     gpus = client.list_gpus(provider_id="rtai", refresh=False)
-                except Exception:
+                except Exception as exc:
                     gpus = []
+                    hub_errors.append(f"list_gpus(rtai): {str(exc)[-150:]}")
             try:
                 raw_pools = client.list_pools()
                 pools = raw_pools if isinstance(raw_pools, list) else list(raw_pools.get("pools") or [])
-            except Exception:
+            except Exception as exc:
                 pools = []
+                hub_errors.append(f"list_pools: {str(exc)[-150:]}")
             try:
                 envs_doc = client.list_envs()
                 ready_envs = sorted(
@@ -364,10 +374,13 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
                         if isinstance(h, dict) and str(h.get("status") or "").upper() == "READY" and h.get("env_id")
                     }
                 )
-            except Exception:
+            except Exception as exc:
                 ready_envs = []
-    except Exception:
-        pass
+                hub_errors.append(f"list_envs: {str(exc)[-150:]}")
+    except Exception as exc:
+        hub_errors.append(str(exc)[-200:])
+
+    hub_error = "; ".join(hub_errors) if hub_errors else None
 
     # 2. If compute-hub briefly returned no real GPUs (e.g. only local 0-GB CPU during an RTAI/Colab probe),
     # reuse recent non-empty snapshot so Dashboard GPU matrix never flickers blank.
@@ -382,6 +395,7 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
             merged = dict(prev_payload)
             merged["hub_reachable"] = hub_reachable
             merged["source"] = "compute_hub_cached" if hub_reachable else "cached_snapshot"
+            merged["hub_error"] = hub_error
             if pools:
                 merged["pools"] = pools
             if ready_envs:
@@ -412,6 +426,7 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
         "source": source,
         "hub_url": hub_url,
         "hub_reachable": hub_reachable,
+        "hub_error": hub_error,
         "gpus": gpus,
         "pools": pools,
         "ready_envs": ready_envs,

@@ -160,3 +160,37 @@ def test_dashboard_http_routes_and_vendor_assets(tmp_path: Path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_cluster_snapshot_isolates_partial_hub_failures(tmp_path: Path, monkeypatch):
+    from src.compute import hub_client
+    from src.dashboard.server import build_cluster_snapshot
+
+    seen_refresh: list[bool] = []
+
+    class _PartialFailClient:
+        def __init__(self, **_kw):
+            pass
+
+        def health(self):
+            return {"ok": True}
+
+        def list_gpus(self, *, provider_id=None, refresh=False, **_kw):
+            seen_refresh.append(bool(refresh))
+            return [{"provider_id": "rtai", "node": "n1", "gpu_index": 0, "total_vram_gb": 24.0, "status": "FREE"}]
+
+        def list_pools(self):
+            raise hub_client.ComputeHubError("pools endpoint timed out")
+
+        def list_envs(self):
+            return {"health": [{"env_id": "binder-eval-v1", "status": "READY"}]}
+
+    monkeypatch.setattr(hub_client, "ComputeHubClient", _PartialFailClient)
+    snap = build_cluster_snapshot(tmp_path)
+    assert snap["hub_reachable"] is True
+    assert snap["source"] == "compute_hub"
+    assert len(snap["gpus"]) == 1
+    assert snap["pools"] == []
+    assert snap["ready_envs"] == ["binder-eval-v1"]
+    assert snap["hub_error"] and "list_pools" in snap["hub_error"]
+    assert seen_refresh == [False]

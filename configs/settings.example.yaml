@@ -21,3 +21,16 @@ memory_jev:
   # Optional local dotenv file exporting DECISIONS_BASE_URL / DECISIONS_MODEL / DECISIONS_API_KEY
   # (kept strictly local; never exposed or overwritten by the dashboard settings API).
   env_file: ""
+
+director:
+  # Enable event-driven RSI self-regulating Director autopilot (`pdesign director --daemon`)
+  enabled: false
+  # 0 = pure world-state novelty gate (no forced wall-clock cooldown; 15m backoff only on error/no-op)
+  cooldown_minutes: 0
+  # Emergency 24h runaway fuse (0 = unlimited)
+  max_runs_per_day: 48
+  min_new_evals: 16
+  min_idle_gpus: 2
+  turn_timeout_sec: 480
+  pi_bin: "pi"
+  model: ""
