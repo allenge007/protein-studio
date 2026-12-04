@@ -482,6 +482,7 @@ def _default_pi_executor(
             text=True,
             timeout=timeout_sec,
             check=False,
+            start_new_session=True,
         )
         return {
             "exit_code": int(proc.returncode),

@@ -369,10 +369,16 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
     except Exception:
         pass
 
-    # 2. If compute-hub briefly returned empty (e.g. elastic pool transition), reuse recent non-empty snapshot
-    if not gpus and cached_entry is not None:
+    # 2. If compute-hub briefly returned no real GPUs (e.g. only local 0-GB CPU during an RTAI/Colab probe),
+    # reuse recent non-empty snapshot so Dashboard GPU matrix never flickers blank.
+    real_gpus = [g for g in gpus if isinstance(g, dict) and float(g.get("total_vram_gb") or 0.0) > 0.0]
+    if not real_gpus and cached_entry is not None:
         prev_payload = cached_entry["payload"]
-        if prev_payload.get("gpus") and (now_mono - float(cached_entry["ts"])) < _CLUSTER_STALE_FALLBACK_SEC:
+        prev_real = [
+            g for g in (prev_payload.get("gpus") or [])
+            if isinstance(g, dict) and float(g.get("total_vram_gb") or 0.0) > 0.0
+        ]
+        if prev_real and (now_mono - float(cached_entry["ts"])) < _CLUSTER_STALE_FALLBACK_SEC:
             merged = dict(prev_payload)
             merged["hub_reachable"] = hub_reachable
             merged["source"] = "compute_hub_cached" if hub_reachable else "cached_snapshot"
@@ -382,8 +388,9 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
                 merged["ready_envs"] = ready_envs
             return merged
 
-    # 3. Fallback to on-disk cluster_state.json if compute-hub is offline
-    if not gpus:
+    # 3. Fallback to on-disk cluster_state.json if compute-hub returned no real GPUs
+    if not real_gpus:
+        disk_gpus: list[dict[str, Any]] = []
         for cand_path in (
             project_root / "runs/_flywheel/cluster_state.json",
             project_root / "runs/_flywheel/state/cluster_state.json",
@@ -391,11 +398,13 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
             if cand_path.is_file():
                 try:
                     cached = json.loads(cand_path.read_text(encoding="utf-8"))
-                    source = "cached_snapshot"
                     for node in cached.get("nodes") or []:
                         for g in node.get("gpus") or []:
-                            gpus.append({"node": node.get("name"), **g})
-                    break
+                            disk_gpus.append({"node": node.get("name"), **g})
+                    if disk_gpus:
+                        gpus = disk_gpus
+                        source = "compute_hub_cached" if hub_reachable else "cached_snapshot"
+                        break
                 except Exception:
                     pass
 
@@ -407,7 +416,7 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
         "pools": pools,
         "ready_envs": ready_envs,
     }
-    if gpus or hub_reachable:
+    if real_gpus:
         with _CLUSTER_CACHE_LOCK:
             _CLUSTER_CACHE[cache_key] = {"ts": now_mono, "payload": dict(payload)}
     return payload
