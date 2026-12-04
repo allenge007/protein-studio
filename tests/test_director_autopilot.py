@@ -169,3 +169,88 @@ def test_parse_pi_json_and_director_once_audit_trail(tmp_path: Path):
     second = run_director_once(tmp_path, store, mem, free_gpus=3, executor=_fake_exec)
     assert second["woke"] is False and second["gate"]["block_reason"] == "IN_COOLDOWN"
     assert called["n"] == 1
+
+
+def test_rsi_zero_cooldown_novelty_gate_and_efficiency_feedback(tmp_path: Path):
+    from src.director import compute_director_rsi_feedback
+    from src.rsi import run_online_rsi_cycle
+
+    store, mem = _seed_env(tmp_path)
+    store.upsert_target(
+        "IL7RA", molecule_type="minibinder", len_min=40, len_max=100,
+        construct_sha256="sha-il7", shared_dir=str(tmp_path / "runs/_shared_targets/IL7RA"), ctrl_ipsae_min=0.50,
+    )
+    store.upsert_target(
+        "TNFR1", molecule_type="VHH", len_min=100, len_max=150,
+        construct_sha256="sha-tnfr1", shared_dir=str(tmp_path / "runs/_shared_targets/TNFR1"), ctrl_ipsae_min=0.67,
+    )
+
+    # Seed short-lived churn on TNFR1 (3 converged arms with round_idx<=2) + high single_to_floor_gap on IL7RA
+    for i in range(3):
+        aid = f"TNFR1-short-{i}"
+        store.create_arm(aid, target_id="TNFR1", epitope_id="E1", engine_mode="PARTIAL_DIFFUSION", recipe={"max_rounds": 2})
+        store.update_arm(aid, status="CONVERGED", round_idx=2, best_floor_score=0.70, best_single_score=0.71)
+    store.create_arm("IL7RA-init", target_id="IL7RA", epitope_id="E1", engine_mode="PARTIAL_DIFFUSION", recipe={"max_rounds": 2})
+    store.update_arm("IL7RA-init", status="CONVERGED", round_idx=2, best_floor_score=0.79, best_single_score=0.88)
+
+    # Record a bloated recent Director turn (850k tokens, 10 tool calls)
+    store.start_director_run("dir-bloat", trigger_reason="TEST")
+    store.finish_director_run(
+        "dir-bloat",
+        status="SUCCEEDED",
+        tokens_total=850000,
+        actions={"new_arms": ["TNFR1-short-0"], "tool_calls": ["codemode"] * 10},
+    )
+
+    # Configure pure RSI event-driven mode: cooldown=0, unlimited daily runs (0)
+    save_local_settings(
+        tmp_path,
+        {
+            "director_enabled": True,
+            "director_cooldown_minutes": 0,
+            "director_max_runs_per_day": 0,
+            "director_min_new_evals": 10,
+        },
+    )
+
+    # 1) RSI feedback detects short-lived churn, high-ROI underexplored IL7RA, and token bloat
+    fb = compute_director_rsi_feedback(store, mem)
+    assert any(x["target_id"] == "TNFR1" for x in fb["overchurned_targets"])
+    assert any(x["target_id"] == "IL7RA" for x in fb["high_roi_underexplored"])
+    assert "short_arm_churn" in fb["horon_signals"]
+    assert "director_token_bloat" in fb["horon_signals"]
+
+    # 2) Online RSI cycle lights Horon efficiency sensors cleanly
+    cycle = run_online_rsi_cycle(store, root_dir=tmp_path / "runs/_flywheel", memory_store=mem)
+    assert "director_rsi" in cycle and len(cycle["director_rsi"]["alerts"]) >= 2
+
+    # 3) Zero-cooldown novelty gate wakes immediately on new idle targets (IL7RA + TNFR1)
+    g0 = evaluate_wake_gate(tmp_path, store, mem, free_gpus=6)
+    assert g0["should_wake"] is True and g0["metrics"]["cooldown_minutes"] == 0
+    brief = build_delta_brief(tmp_path, store, mem, g0)
+    assert "RSI 探索效率与防冗余自省反馈" in brief and "TNFR1" in brief and "IL7RA" in brief
+
+    # 4) Execute turn that opens an arm for IL7RA (leaving TNFR1 idle intentionally):
+    # immediate re-check with IDENTICAL world state must NOT spin!
+    def _exec_il7ra(project_root: Path, prompt: str, **_kw):
+        store.create_arm("IL7RA-v2", target_id="IL7RA", epitope_id="E1", engine_mode="BREADTH_DE_NOVO", recipe={"max_rounds": 4})
+        return {"exit_code": 0, "stdout": '{"conclusion": "补开 IL7RA 持久臂", "actions": ["open:IL7RA-v2"]}', "stderr": "", "timed_out": False}
+
+    r1 = run_director_once(tmp_path, store, mem, free_gpus=6, executor=_exec_il7ra)
+    assert r1["woke"] is True
+    r2 = run_director_once(tmp_path, store, mem, free_gpus=6, executor=_exec_il7ra)
+    assert r2["woke"] is False and r2["gate"]["block_reason"] == "NO_NEW_DELTA_SINCE_LAST_TURN"
+
+    # 5) The moment a NEW target goes idle (EGFR converges), cooldown=0 wakes IMMEDIATELY with zero delay!
+    store.update_arm("EGFR-partial-v8", status="CONVERGED")
+    g_new = evaluate_wake_gate(tmp_path, store, mem, free_gpus=6)
+    assert g_new["should_wake"] is True and "EGFR" in g_new["metrics"]["new_idle_targets"]
+
+    # 6) On a FAILED turn under cooldown=0, RSI error backoff protects against rapid failure loops
+    def _exec_fail(project_root: Path, prompt: str, **_kw):
+        return {"exit_code": 1, "stdout": "", "stderr": "gateway error", "timed_out": False}
+
+    r_fail = run_director_once(tmp_path, store, mem, free_gpus=6, executor=_exec_fail)
+    assert r_fail["woke"] is True and r_fail["run"]["status"] == "FAILED"
+    g_backoff = evaluate_wake_gate(tmp_path, store, mem, free_gpus=6)
+    assert g_backoff["should_wake"] is False and g_backoff["block_reason"] == "RSI_ERROR_BACKOFF"

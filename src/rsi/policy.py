@@ -17,6 +17,8 @@ DEFAULT_STRATEGY_POLICY: dict[str, Any] = {
     "noise_band": 0.008,
     "stagnant_limit": 2,
     "promote_min_ipsae": 0.55,
+    "target_shard_minutes": 25.0,
+    "default_arm_max_rounds": 4,
     "engine_weights": {
         "PARTIAL_DIFFUSION": 1.00,
         "LOCAL_CDR_EVOLVE": 0.90,
@@ -48,6 +50,10 @@ def clamp_policy(raw: dict[str, Any]) -> dict[str, Any]:
         out["stagnant_limit"] = max(2, min(6, int(raw["stagnant_limit"])))
     if raw.get("promote_min_ipsae") is not None:
         out["promote_min_ipsae"] = round(max(0.35, min(0.85, float(raw["promote_min_ipsae"]))), 3)
+    if raw.get("target_shard_minutes") is not None:
+        out["target_shard_minutes"] = round(max(5.0, min(120.0, float(raw["target_shard_minutes"]))), 1)
+    if raw.get("default_arm_max_rounds") is not None:
+        out["default_arm_max_rounds"] = max(2, min(8, int(raw["default_arm_max_rounds"])))
 
     ew = raw.get("engine_weights")
     if isinstance(ew, dict):

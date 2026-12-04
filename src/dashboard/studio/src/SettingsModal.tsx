@@ -12,8 +12,8 @@ const DEFAULTS = {
   jev_model: "typesafe/jev-preview",
   wiki_vault_dir: "",
   director_enabled: false,
-  director_cooldown_minutes: 45,
-  director_max_runs_per_day: 8,
+  director_cooldown_minutes: 0,
+  director_max_runs_per_day: 48,
   director_min_new_evals: 16,
   director_turn_timeout_sec: 480,
 };
@@ -238,8 +238,8 @@ export function SettingsModal({
 
             <label className="studio-settings-switch">
               <div>
-                <strong>启用事件驱动自动唤醒（0-Token 水位闸门）</strong>
-                <small>仅在有 OPEN 议程、空闲 GPU 饥饿或新评价达阈值时唤醒 pi；无增量不耗 Token</small>
+                <strong>启用 RSI 事件驱动自动唤醒（无强制冷却）</strong>
+                <small>基于世界状态新颖性门控与 RSI 探索效率反馈自主推进；有新科学增量立即唤醒，世界无变化不空转</small>
               </div>
               <input
                 type="checkbox"
@@ -250,10 +250,10 @@ export function SettingsModal({
 
             <div className="studio-settings-row2">
               <label className="studio-settings-field">
-                <span>最小冷却间隔（分钟，10–720）</span>
+                <span>冷却间隔（分钟，0 = 纯 RSI 零强制冷却）</span>
                 <input
                   type="number"
-                  min={10}
+                  min={0}
                   max={720}
                   step={5}
                   className="mono"
@@ -263,11 +263,11 @@ export function SettingsModal({
                 />
               </label>
               <label className="studio-settings-field">
-                <span>每日唤醒硬上限（次/24h）</span>
+                <span>24h 防失控保险丝（次，0 = 无硬上限）</span>
                 <input
                   type="number"
-                  min={1}
-                  max={48}
+                  min={0}
+                  max={200}
                   step={1}
                   className="mono"
                   value={directorMaxRuns}

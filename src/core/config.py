@@ -162,8 +162,8 @@ DEFAULT_LOCAL_SETTINGS: dict[str, Any] = {
     },
     "director": {
         "enabled": False,
-        "cooldown_minutes": 45,
-        "max_runs_per_day": 8,
+        "cooldown_minutes": 0,
+        "max_runs_per_day": 48,
         "min_new_evals": 16,
         "min_idle_gpus": 2,
         "turn_timeout_sec": 480,
@@ -260,9 +260,9 @@ def load_local_settings(project_root: Path | None) -> dict[str, Any]:
                 if "enabled" in dr:
                     out["director"]["enabled"] = bool(dr["enabled"])
                 if dr.get("cooldown_minutes") is not None:
-                    out["director"]["cooldown_minutes"] = max(10, min(720, int(dr["cooldown_minutes"])))
+                    out["director"]["cooldown_minutes"] = max(0, min(720, int(dr["cooldown_minutes"])))
                 if dr.get("max_runs_per_day") is not None:
-                    out["director"]["max_runs_per_day"] = max(1, min(48, int(dr["max_runs_per_day"])))
+                    out["director"]["max_runs_per_day"] = max(0, min(200, int(dr["max_runs_per_day"])))
                 if dr.get("min_new_evals") is not None:
                     out["director"]["min_new_evals"] = max(1, min(500, int(dr["min_new_evals"])))
                 if dr.get("min_idle_gpus") is not None:
@@ -387,8 +387,8 @@ def save_local_settings(project_root: Path, patch: dict[str, Any]) -> dict[str, 
             cd = int(patch["director_cooldown_minutes"])
         except (TypeError, ValueError) as exc:
             raise ValueError("director_cooldown_minutes must be an integer") from exc
-        if not (10 <= cd <= 720):
-            raise ValueError("director_cooldown_minutes must be between 10 and 720")
+        if not (0 <= cd <= 720):
+            raise ValueError("director_cooldown_minutes must be between 0 and 720")
         merged_director["cooldown_minutes"] = cd
     else:
         merged_director.setdefault("cooldown_minutes", int(current["director"]["cooldown_minutes"]))
@@ -398,8 +398,8 @@ def save_local_settings(project_root: Path, patch: dict[str, Any]) -> dict[str, 
             mr = int(patch["director_max_runs_per_day"])
         except (TypeError, ValueError) as exc:
             raise ValueError("director_max_runs_per_day must be an integer") from exc
-        if not (1 <= mr <= 48):
-            raise ValueError("director_max_runs_per_day must be between 1 and 48")
+        if not (0 <= mr <= 200):
+            raise ValueError("director_max_runs_per_day must be between 0 and 200")
         merged_director["max_runs_per_day"] = mr
     else:
         merged_director.setdefault("max_runs_per_day", int(current["director"]["max_runs_per_day"]))

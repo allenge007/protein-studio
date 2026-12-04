@@ -338,6 +338,47 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
     store.add_compose_member("trigger_epitope_literature_survey", "sensor_failure_burst_no_contact", order_index=1)
     created += 9
 
+    # 5b. RSI Efficiency & Anti-Redundancy Sensors (guide Director self-regulation instead of crude clock gates)
+    store.upsert_concept(
+        "sensor_exploration_redundancy",
+        kind="principle",
+        role="sensor",
+        lifespan="turn",
+        is_active=0,
+        when_to_read="当 L3a RSI 检测到短命臂高频流失（<=2轮反复收敛）或同一靶点/引擎连续零增益探索时点亮",
+        content=(
+            "检测到探索冗余或短命臂流失：请提高新臂 max_rounds (3–5 轮) 避免频繁空置，禁止在已饱和的 "
+            "(target, engine) 局部重复微调，优先切换新骨架/新表位或转向边际 ROI 更高的欠探索靶点。"
+        ),
+        tags=["rsi", "efficiency", "anti_churn", "director"],
+        evidence={"display_title": "探索冗余与短命臂告警"},
+    )
+    store.upsert_sensor_hook(
+        "sensor_exploration_redundancy",
+        event_type="rsi_tick",
+        match_pattern=r"exploration_redundancy|short_arm_churn|engine_zero_gain",
+    )
+    store.upsert_concept(
+        "sensor_token_bloat",
+        kind="principle",
+        role="sensor",
+        lifespan="turn",
+        is_active=0,
+        when_to_read="当近期 Director 单轮 Token 过高（>450k）或串行工具往返过多导致低效耗 Token 时点亮",
+        content=(
+            "检测到单轮推理 Token 过胖：请直接基于简报中预聚合的 7 靶点精英与 RSI 账本决策，避免重复只读探测，"
+            "合并 MCP 写入在 1–3 次工具轮次内完成；无实质战略转向时直接零动作退出。"
+        ),
+        tags=["rsi", "efficiency", "tokens", "director"],
+        evidence={"display_title": "单轮 Token 过胖告警"},
+    )
+    store.upsert_sensor_hook(
+        "sensor_token_bloat",
+        event_type="rsi_tick",
+        match_pattern=r"director_token_bloat",
+    )
+    created += 2
+
     # 6. Seed Horon co-reading transition links so [YOU MAY ALSO NEED] works from day 1
     for a, b, w in [
         ("recipe_rfd4_partial_diffusion", "principle_noise_band_5seed", 2.0),
@@ -348,6 +389,8 @@ def bootstrap_protein_memory(store: MemoryStore) -> dict[str, Any]:
         ("principle_failure_signatures", "recipe_local_cdr_evolve", 1.5),
         ("trigger_alt_engine_research", "recipe_rfd4_partial_diffusion", 2.0),
         ("trigger_epitope_literature_survey", "principle_failure_signatures", 2.0),
+        ("sensor_exploration_redundancy", "trigger_alt_engine_research", 2.0),
+        ("sensor_token_bloat", "principle_noise_band_5seed", 1.5),
     ]:
         store.add_transition(a, b, weight=w)
         store.add_transition(b, a, weight=w)

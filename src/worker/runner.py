@@ -80,6 +80,101 @@ def _score_promotion_candidates(
     return need_multi
 
 
+def estimate_target_inference_sec(
+    store: FlywheelStore,
+    target_id: str,
+    vram_gb: float = 18.0,
+) -> float:
+    """Estimate per-prediction ESMFold2 inference wall time (sec) using empirical median with VRAM fallback."""
+    rows = store.query_all(
+        """
+        SELECT p.inference_sec FROM predictions p
+        JOIN candidates c ON p.candidate_id = c.candidate_id
+        WHERE c.target_id=? AND p.inference_sec IS NOT NULL AND p.inference_sec > 5.0
+        ORDER BY p.created_at DESC
+        LIMIT 20
+        """,
+        (target_id,),
+    )
+    vals = sorted(float(r["inference_sec"]) for r in rows)
+    if len(vals) >= 2:
+        return vals[len(vals) // 2]
+    if str(target_id).upper() == "TFR1" or float(vram_gb) >= 21.5:
+        return 3600.0
+    if float(vram_gb) >= 19.0:
+        return 480.0
+    return 300.0
+
+
+def shard_eval_job_spec(
+    spec: dict[str, Any],
+    *,
+    target_id: str,
+    vram_gb: float = 18.0,
+    avg_inference_sec: float | None = None,
+    target_shard_minutes: float = 25.0,
+) -> list[dict[str, Any]]:
+    """Split large ESMFold2 / 5-seed batches into runtime-calibrated parallel GPU shards."""
+    kind = str(spec.get("kind") or "")
+    if not is_eval_job_kind(kind):
+        return [spec]
+
+    cands = list(spec.get("candidates") or [])
+    seeds = [int(s) for s in (spec.get("seeds") or [42])]
+    if not cands or not seeds:
+        return [spec]
+
+    if avg_inference_sec is not None and float(avg_inference_sec) > 0.0:
+        eff_sec = float(avg_inference_sec)
+    elif str(target_id).upper() == "TFR1" or float(vram_gb) >= 21.5:
+        eff_sec = 3600.0
+    elif float(vram_gb) >= 19.0:
+        eff_sec = 480.0
+    else:
+        eff_sec = 300.0
+
+    target_sec = max(300.0, float(target_shard_minutes) * 60.0)
+    max_preds = max(1, min(12, int(round(target_sec / max(30.0, eff_sec)))))
+    if str(target_id).upper() == "TFR1" or float(vram_gb) >= 21.5:
+        max_preds = min(max_preds, 2)
+
+    total_preds = len(cands) * len(seeds)
+    if total_preds <= max_preds:
+        return [spec]
+
+    chunks: list[tuple[list[Any], list[int]]] = []
+    if len(seeds) <= max_preds:
+        c_per_shard = max(1, max_preds // len(seeds))
+        for i in range(0, len(cands), c_per_shard):
+            chunks.append((cands[i : i + c_per_shard], seeds))
+    else:
+        for cand in cands:
+            for j in range(0, len(seeds), max_preds):
+                chunks.append(([cand], seeds[j : j + max_preds]))
+
+    if len(chunks) <= 1:
+        return [spec]
+
+    group_id = f"sh-{uuid.uuid4().hex[:8]}"
+    total_shards = len(chunks)
+    out: list[dict[str, Any]] = []
+    for idx, (c_chunk, s_chunk) in enumerate(chunks):
+        sh = dict(spec)
+        sh.pop("job_id", None)
+        sh["candidates"] = c_chunk
+        if "candidate_ids" in sh:
+            sh["candidate_ids"] = [
+                (c["candidate_id"] if isinstance(c, dict) else str(c)) for c in c_chunk
+            ]
+        sh["seeds"] = list(s_chunk)
+        sh["n_preds"] = len(c_chunk) * len(s_chunk)
+        sh["shard_group_id"] = group_id
+        sh["shard_index"] = idx
+        sh["shard_total"] = total_shards
+        out.append(sh)
+    return out
+
+
 class FlywheelRunner:
     """Deterministic control loop: continues executing and refilling queues even with LLMs offline."""
 
@@ -151,18 +246,36 @@ class FlywheelRunner:
             new_gpu_h = float(arm["gpu_hours_spent"]) + wall_sec / 3600.0
             self.store.update_arm(job["arm_id"], gpu_hours_spent=round(new_gpu_h, 4))
 
+            from src.rsi.policy import load_strategy_policy
+
+            policy_now = load_strategy_policy(self.store)
+            target_shard_min = float(policy_now.get("target_shard_minutes", 25.0))
             enqueued_ids = []
             for nj in res_dict.get("next_jobs") or []:
-                nj_id = nj.get("job_id") or f"job-{job['target_id']}-{uuid.uuid4().hex[:8]}"
-                self.store.enqueue_job(
-                    nj_id,
-                    arm_id=job["arm_id"],
-                    target_id=job["target_id"],
-                    requested_vram_gb=float(nj.get("requested_vram_gb") or job["requested_vram_gb"]),
-                    n_preds_planned=int(nj.get("n_preds", 1)),
-                    payload=nj,
+                nj_vram = float(nj.get("requested_vram_gb") or job["requested_vram_gb"])
+                avg_sec = (
+                    estimate_target_inference_sec(self.store, str(job["target_id"]), nj_vram)
+                    if is_eval_job_kind(nj.get("kind"))
+                    else None
                 )
-                enqueued_ids.append(nj_id)
+                shards = shard_eval_job_spec(
+                    nj,
+                    target_id=str(job["target_id"]),
+                    vram_gb=nj_vram,
+                    avg_inference_sec=avg_sec,
+                    target_shard_minutes=target_shard_min,
+                )
+                for sh in shards:
+                    nj_id = sh.get("job_id") or f"job-{job['target_id']}-{uuid.uuid4().hex[:8]}"
+                    self.store.enqueue_job(
+                        nj_id,
+                        arm_id=job["arm_id"],
+                        target_id=job["target_id"],
+                        requested_vram_gb=float(sh.get("requested_vram_gb") or nj_vram),
+                        n_preds_planned=int(sh.get("n_preds", 1)),
+                        payload=sh,
+                    )
+                    enqueued_ids.append(nj_id)
 
             summary = dict(res_dict.get("summary") or {})
             self.store.update_job(
@@ -254,47 +367,83 @@ class FlywheelRunner:
         best_floor = float(floor_rows[0]["floor_v"]) if floor_rows else arm["best_floor_score"]
 
         recipe = json.loads(arm["recipe_json"] or "{}")
-        new_round = int(arm["round_idx"]) + 1
+        shard_group_id = payload.get("shard_group_id")
+        remaining_siblings = 0
+        if shard_group_id:
+            for sib in self.store.query_all(
+                "SELECT job_id, payload_json FROM gpu_jobs WHERE arm_id=? AND job_id != ? AND status IN ('QUEUED','RUNNING')",
+                (job["arm_id"], job_id),
+            ):
+                try:
+                    sp = json.loads(sib.get("payload_json") or "{}")
+                except json.JSONDecodeError:
+                    continue
+                if sp.get("shard_group_id") == shard_group_id:
+                    remaining_siblings += 1
+
+        is_final_shard = remaining_siblings == 0
         arm_updates: dict[str, Any] = {
             "gpu_hours_spent": round(new_gpu_h, 4),
             "best_single_score": round(best_single, 4),
             "best_floor_score": round(best_floor, 4) if best_floor is not None else None,
-            "round_idx": new_round,
         }
-        if arm["engine_mode"] in {"LOCAL_CDR_EVOLVE", "CDR_EVOLUTION"} and payload.get("evolution_round"):
-            parents = list(payload.get("parent_records") or [])
-            variants = [
-                {
-                    "candidate_id": r["candidate_id"],
-                    "sequence": r["sequence"],
-                    "ipsae_min": float(r["ipsae_min"]),
-                }
-                for r in enriched
-                if r.get("ipsae_min") is not None
-            ]
-            evo = advance_evolution_round(
-                parents,
-                variants,
-                keep_top=int(recipe.get("keep_top", 2)),
-                noise_band=self.config.noise_band,
-                max_rounds=int(recipe.get("max_rounds", 3)),
-                round_idx=int(payload["evolution_round"]),
-            )
-            recipe["survivors"] = [
-                {
-                    "candidate_id": s.get("candidate_id"),
-                    "sequence": s["sequence"],
-                    "ipsae_min": float(s["ipsae_min"]),
-                }
-                for s in evo["survivors"]
-            ]
-            recipe["last_evolution"] = {k: v for k, v in evo.items() if k != "survivors"}
-            arm_updates["recipe_json"] = json.dumps(recipe, ensure_ascii=False)
-            if evo["early_stop"]:
+        if is_final_shard:
+            new_round = int(arm["round_idx"]) + 1
+            arm_updates["round_idx"] = new_round
+            if arm["engine_mode"] in {"LOCAL_CDR_EVOLVE", "CDR_EVOLUTION"} and payload.get("evolution_round"):
+                parents = list(payload.get("parent_records") or [])
+                variants_by_cid: dict[str, dict[str, Any]] = {}
+                if shard_group_id:
+                    # Aggregate all evaluated variants across all shards of this evolution round
+                    round_rows = self.store.query_all(
+                        """
+                        SELECT c.candidate_id, c.sequence, MAX(p.ipsae_min) AS ipsae_min
+                        FROM candidates c
+                        JOIN predictions p ON c.candidate_id = p.candidate_id
+                        WHERE c.arm_id=? AND c.generation_round=? AND p.ipsae_min IS NOT NULL
+                        GROUP BY c.candidate_id
+                        """,
+                        (job["arm_id"], int(payload["evolution_round"])),
+                    )
+                    for rr in round_rows:
+                        variants_by_cid[str(rr["candidate_id"])] = {
+                            "candidate_id": str(rr["candidate_id"]),
+                            "sequence": str(rr["sequence"]),
+                            "ipsae_min": float(rr["ipsae_min"]),
+                        }
+                for r in enriched:
+                    if r.get("ipsae_min") is not None:
+                        variants_by_cid[str(r["candidate_id"])] = {
+                            "candidate_id": r["candidate_id"],
+                            "sequence": r["sequence"],
+                            "ipsae_min": float(r["ipsae_min"]),
+                        }
+                variants = list(variants_by_cid.values())
+                evo = advance_evolution_round(
+                    parents,
+                    variants,
+                    keep_top=int(recipe.get("keep_top", 2)),
+                    noise_band=self.config.noise_band,
+                    max_rounds=int(recipe.get("max_rounds", 3)),
+                    round_idx=int(payload["evolution_round"]),
+                )
+                recipe["survivors"] = [
+                    {
+                        "candidate_id": s.get("candidate_id"),
+                        "sequence": s["sequence"],
+                        "ipsae_min": float(s["ipsae_min"]),
+                    }
+                    for s in evo["survivors"]
+                ]
+                recipe["last_evolution"] = {k: v for k, v in evo.items() if k != "survivors"}
+                arm_updates["recipe_json"] = json.dumps(recipe, ensure_ascii=False)
+                if evo["early_stop"]:
+                    arm_updates["status"] = "CONVERGED"
+                settle_res["evolution"] = recipe["last_evolution"]
+            elif recipe.get("max_rounds") is not None and new_round >= int(recipe["max_rounds"]):
                 arm_updates["status"] = "CONVERGED"
-            settle_res["evolution"] = recipe["last_evolution"]
-        elif recipe.get("max_rounds") is not None and new_round >= int(recipe["max_rounds"]):
-            arm_updates["status"] = "CONVERGED"
+        else:
+            settle_res["shard_pending_siblings"] = remaining_siblings
 
         self.store.update_arm(job["arm_id"], **arm_updates)
         self.store.update_job(
@@ -459,6 +608,7 @@ class FlywheelRunner:
                 )[0]
                 vram_gb = float(target_row["calibrated_vram_gb"] or 18.0)
 
+                target_shard_min = float(policy.get("target_shard_minutes", 25.0))
                 promo = _score_promotion_candidates(
                     self.store,
                     arm["arm_id"],
@@ -466,39 +616,64 @@ class FlywheelRunner:
                     min_ipsae=eff_promote_min,
                 )
                 if promo:
-                    jid = f"job-5seed-{arm['target_id']}-{uuid.uuid4().hex[:8]}"
                     cids = [p["candidate_id"] for p in promo]
-                    self.store.enqueue_job(
-                        jid,
-                        arm_id=arm["arm_id"],
-                        target_id=arm["target_id"],
-                        requested_vram_gb=vram_gb,
-                        n_preds_planned=len(promo) * 4,
-                        payload={
-                            "kind": "STABILITY_5SEED",
-                            "environment": "env_esmfold2_full",
-                            "candidate_ids": cids,
-                            "candidates": cids,
-                            "seeds": [43, 44, 45, 46],
-                        },
+                    promo_spec = {
+                        "kind": "STABILITY_5SEED",
+                        "environment": "env_esmfold2_full",
+                        "candidate_ids": cids,
+                        "candidates": cids,
+                        "seeds": [43, 44, 45, 46],
+                        "n_preds": len(promo) * 4,
+                    }
+                    avg_sec = estimate_target_inference_sec(self.store, str(arm["target_id"]), vram_gb)
+                    promo_shards = shard_eval_job_spec(
+                        promo_spec,
+                        target_id=str(arm["target_id"]),
+                        vram_gb=vram_gb,
+                        avg_inference_sec=avg_sec,
+                        target_shard_minutes=target_shard_min,
                     )
-                    refilled.append(jid)
+                    for sh in promo_shards:
+                        jid = f"job-5seed-{arm['target_id']}-{uuid.uuid4().hex[:8]}"
+                        self.store.enqueue_job(
+                            jid,
+                            arm_id=arm["arm_id"],
+                            target_id=arm["target_id"],
+                            requested_vram_gb=vram_gb,
+                            n_preds_planned=int(sh.get("n_preds", 1)),
+                            payload=sh,
+                        )
+                        refilled.append(jid)
                     busy_arm_ids.add(arm["arm_id"])
                     queued = self.store.query_all("SELECT j.*, a.priority_ucb FROM gpu_jobs j JOIN arms a ON j.arm_id=a.arm_id WHERE j.status='QUEUED' ORDER BY a.priority_ucb DESC")
                     continue
 
                 batch_spec = self.generator.produce_next_batch(arm, self.store)
                 if batch_spec:
-                    jid = f"job-{arm['target_id']}-{uuid.uuid4().hex[:8]}"
-                    self.store.enqueue_job(
-                        jid,
-                        arm_id=arm["arm_id"],
-                        target_id=arm["target_id"],
-                        requested_vram_gb=float(batch_spec.get("requested_vram_gb", vram_gb)),
-                        n_preds_planned=int(batch_spec.get("n_preds", 1)),
-                        payload=batch_spec,
+                    req_v = float(batch_spec.get("requested_vram_gb", vram_gb))
+                    avg_sec = (
+                        estimate_target_inference_sec(self.store, str(arm["target_id"]), req_v)
+                        if is_eval_job_kind(batch_spec.get("kind"))
+                        else None
                     )
-                    refilled.append(jid)
+                    batch_shards = shard_eval_job_spec(
+                        batch_spec,
+                        target_id=str(arm["target_id"]),
+                        vram_gb=req_v,
+                        avg_inference_sec=avg_sec,
+                        target_shard_minutes=target_shard_min,
+                    )
+                    for sh in batch_shards:
+                        jid = f"job-{arm['target_id']}-{uuid.uuid4().hex[:8]}"
+                        self.store.enqueue_job(
+                            jid,
+                            arm_id=arm["arm_id"],
+                            target_id=arm["target_id"],
+                            requested_vram_gb=float(sh.get("requested_vram_gb", req_v)),
+                            n_preds_planned=int(sh.get("n_preds", 1)),
+                            payload=sh,
+                        )
+                        refilled.append(jid)
                     busy_arm_ids.add(arm["arm_id"])
                     queued = self.store.query_all("SELECT j.*, a.priority_ucb FROM gpu_jobs j JOIN arms a ON j.arm_id=a.arm_id WHERE j.status='QUEUED' ORDER BY a.priority_ucb DESC")
 

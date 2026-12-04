@@ -1,6 +1,7 @@
-"""Event-driven, budget-bounded Research Director autopilot (Layer 2 Pi orchestrator)."""
+"""Event-driven, RSI self-regulating Research Director autopilot (Layer 0 Pi orchestrator)."""
 from .autopilot import (
     build_delta_brief,
+    compute_director_rsi_feedback,
     evaluate_wake_gate,
     parse_pi_json_output,
     probe_free_eligible_gpus,
@@ -10,6 +11,7 @@ from .autopilot import (
 
 __all__ = [
     "build_delta_brief",
+    "compute_director_rsi_feedback",
     "evaluate_wake_gate",
     "parse_pi_json_output",
     "probe_free_eligible_gpus",

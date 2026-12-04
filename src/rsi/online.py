@@ -281,6 +281,12 @@ def _emit_horon_rsi_signals(
         tick_signals.append("eval_backlog_high")
     elif eval_q == 0 and active_arms:
         tick_signals.append("gen_starvation")
+
+    # Feed Director / exploration efficiency RSI signals into Horon sensors
+    from src.director.autopilot import compute_director_rsi_feedback
+
+    director_rsi = compute_director_rsi_feedback(store, memory_store)
+    tick_signals.extend(director_rsi.get("horon_signals") or [])
     if tick_signals:
         lit_sensors.extend(
             process_sensor_event(memory_store, "rsi_tick", " ".join(tick_signals), use_jev=False)
@@ -393,13 +399,22 @@ def run_online_rsi_cycle(
     )
     ucb_changes = reallocate_ucb_priorities(store)
     scorecards = compute_engine_scorecards(store)
+    from src.director.autopilot import compute_director_rsi_feedback
+
+    director_rsi = compute_director_rsi_feedback(store, memory_store)
     mem_stats = memory_store.overview()["counts"] if memory_store is not None else {}
     snap = collect_telemetry_snapshot(
         store,
         root_dir=root_dir,
         cluster_stats=cluster_stats,
         limiter_snapshot=limiter_snapshot,
-        memory_stats=mem_stats,
+        memory_stats={
+            **mem_stats,
+            "director_rsi": {
+                "alerts": director_rsi["alerts"],
+                **director_rsi["turn_efficiency"],
+            },
+        },
         tokens_total=tokens_total,
         db_write_p99_ms=db_write_p99_ms,
     )
@@ -410,6 +425,7 @@ def run_online_rsi_cycle(
         "ucb_changes": ucb_changes,
         "strategy_policy": load_strategy_policy(store),
         "horon_reflex": horon_reflex,
+        "director_rsi": director_rsi,
         "engine_scorecards": scorecards,
         "disk_used_gb": snap["disk_used_gb"],
         "memory_stats": mem_stats,

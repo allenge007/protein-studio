@@ -227,8 +227,8 @@ export function RsiComputeView({
 
       {/* Event-Driven Research Director Autopilot & Audit Trail */}
       <Panel
-        title="自主科研主脑（Director Autopilot）事件唤醒与透明审计"
-        subtitle="0-Token 科学事件水位闸门 · 单飞异步不阻塞 GPU Worker · 全部记忆与策略变更走 Horon Post-Commit + Rollback"
+        title="自主科研主脑（Director Autopilot）RSI 事件驱动与透明审计"
+        subtitle="世界状态新颖性唤醒 · RSI 探索效率与防冗余自省反馈 · 单飞异步不阻塞 GPU Worker · Horon Post-Commit + Rollback"
         action={
           <div className="actions">
             {dirGate && (
@@ -249,31 +249,63 @@ export function RsiComputeView({
         }
       >
         {dirGate && (
-          <div className="delivery-cost-pills" style={{ marginBottom: dirRuns.length ? 12 : 0 }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <Bot size={12} />
-              <span>
-                闸门状态: <b className="mono">{dirGate.should_wake ? `READY (${dirGate.trigger_reason})` : dirGate.block_reason || "IDLE"}</b>
+          <>
+            <div className="delivery-cost-pills" style={{ marginBottom: dirGate.rsi_alerts?.length || dirRuns.length ? 10 : 0 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <Bot size={12} />
+                <span>
+                  闸门状态: <b className="mono">{dirGate.should_wake ? `READY (${dirGate.trigger_reason})` : dirGate.block_reason || "IDLE"}</b>
+                </span>
               </span>
-            </span>
-            <span>
-              24h 唤醒: <b className="mono">{dirGate.metrics.runs_24h} / {dirGate.metrics.max_runs_per_day}</b>
-            </span>
-            <span>
-              24h Token: <b className="mono">{dirGate.metrics.tokens_24h.toLocaleString()}</b>
-            </span>
-            <span>
-              空闲卡 / 空置靶点: <b className="mono">{dirGate.metrics.free_eligible_gpus} GPU / {dirGate.metrics.idle_targets.length} 靶点</b>
-            </span>
-            <span>
-              新增评价水位: <b className="mono">{dirGate.metrics.new_evals_since_watermark} / {dirGate.metrics.min_new_evals}</b>
-            </span>
-            {dirGate.metrics.cooldown_remaining_min > 0 && (
               <span>
-                冷却剩余: <b className="mono">{dirGate.metrics.cooldown_remaining_min}m</b>
+                24h 唤醒: <b className="mono">{dirGate.metrics.runs_24h} / {dirGate.metrics.max_runs_per_day > 0 ? dirGate.metrics.max_runs_per_day : "∞"}</b>
               </span>
+              <span>
+                24h Token: <b className="mono">{dirGate.metrics.tokens_24h.toLocaleString()}</b>
+              </span>
+              <span>
+                空闲卡 / 空置靶点: <b className="mono">{dirGate.metrics.free_eligible_gpus} GPU / {dirGate.metrics.idle_targets.length} 靶点</b>
+              </span>
+              <span>
+                新增评价水位: <b className="mono">{dirGate.metrics.new_evals_since_watermark} / {dirGate.metrics.min_new_evals}</b>
+              </span>
+              <span>
+                节拍:{" "}
+                <b className="mono">
+                  {dirGate.metrics.cooldown_remaining_min > 0
+                    ? `退避/冷却 ${dirGate.metrics.cooldown_remaining_min}m`
+                    : dirGate.metrics.cooldown_minutes === 0
+                      ? "RSI 事件驱动 (0m)"
+                      : `${dirGate.metrics.cooldown_minutes}m`}
+                </b>
+              </span>
+            </div>
+            {dirGate.rsi_alerts && dirGate.rsi_alerts.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  padding: "8px 12px",
+                  marginBottom: dirRuns.length ? 12 : 0,
+                  borderRadius: 8,
+                  background: "var(--surface-soft, rgba(245, 158, 11, 0.08))",
+                  border: "1px solid var(--line)",
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: 11, color: "var(--muted)", letterSpacing: "0.02em" }}>
+                  RSI 探索效率与防冗余实时自省反馈（已自动注入 Director 简报 & Horon 传感器）
+                </div>
+                {dirGate.rsi_alerts.slice(0, 3).map((al, i) => (
+                  <div key={i} style={{ color: "var(--ink)" }}>
+                    {al}
+                  </div>
+                ))}
+              </div>
             )}
-          </div>
+          </>
         )}
         {!dirRuns.length ? (
           <Empty>暂无 Director 唤醒记录（点击右上角「立即唤醒一轮复盘」或在 ⚙️ 设置中开启事件驱动自动唤醒）</Empty>

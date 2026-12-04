@@ -554,3 +554,126 @@ def test_rfd4_denovo_staging_and_settlement_vhh_and_minibinder(tmp_path: Path):
     handoff_mb = Path(settled_mb["next_jobs"][0]["handoff_dir"])
     if handoff_mb.exists():
         shutil.rmtree(handoff_mb, ignore_errors=True)
+
+
+def test_runtime_calibrated_sharding_and_shard_group_barrier(tmp_path: Path):
+    from src.worker.runner import shard_eval_job_spec
+
+    # 1) Fast target (TNFR1 ~45s/pred): 10 candidates fit cleanly in 1 shard (<=12), avoiding load overhead
+    fast_spec = {
+        "kind": "ESMFOLD2_SCORE",
+        "candidates": [{"candidate_id": f"c{i}", "sequence": "A" * 110} for i in range(10)],
+        "seeds": [42],
+        "n_preds": 10,
+    }
+    fast_shards = shard_eval_job_spec(fast_spec, target_id="TNFR1", vram_gb=17.0, avg_inference_sec=45.0, target_shard_minutes=25.0)
+    assert len(fast_shards) == 1
+
+    # 2) Medium target (TNFA ~480s/pred): 12 candidates -> 4 shards x 3 candidates (~24m/shard)
+    med_spec = {
+        "kind": "ESMFOLD2_SCORE",
+        "candidates": [{"candidate_id": f"c{i}", "sequence": "A" * 120} for i in range(12)],
+        "seeds": [42],
+        "n_preds": 12,
+    }
+    med_shards = shard_eval_job_spec(med_spec, target_id="TNFA", vram_gb=17.0, avg_inference_sec=480.0, target_shard_minutes=25.0)
+    assert len(med_shards) == 4
+    assert all(s["n_preds"] == 3 and s["shard_total"] == 4 for s in med_shards)
+    assert len({s["shard_group_id"] for s in med_shards}) == 1
+
+    # 3) Heavy homomer (TFR1 ~5000s/pred): 1 candidate x 4 seeds STABILITY_5SEED -> splits into 4x1 or 2x2 (<=2 cap)
+    tfr1_spec = {
+        "kind": "STABILITY_5SEED",
+        "candidate_ids": ["TFR1-c1"],
+        "candidates": ["TFR1-c1"],
+        "seeds": [43, 44, 45, 46],
+        "n_preds": 4,
+    }
+    tfr1_shards = shard_eval_job_spec(tfr1_spec, target_id="TFR1", vram_gb=22.0, avg_inference_sec=5000.0, target_shard_minutes=25.0)
+    assert len(tfr1_shards) == 4
+    assert [s["seeds"] for s in tfr1_shards] == [[43], [44], [45], [46]]
+
+    # 4) End-to-end shard-group barrier in FlywheelRunner:
+    # 3 shards dispatch in parallel in 1 tick; round_idx only advances after the FINAL shard settles!
+    store = FlywheelStore(tmp_path / "fw_shard.sqlite")
+    store.upsert_target(
+        "TNFA", molecule_type="VHH", len_min=100, len_max=150,
+        construct_sha256="x", shared_dir=str(tmp_path), ctrl_ipsae_min=0.53, calibrated_vram_gb=17.0,
+    )
+    store.create_arm("TNFA-sh", target_id="TNFA", epitope_id="E1", engine_mode="POINT_POLISH", recipe={"max_rounds": 1})
+    for i in range(9):
+        store.record_candidate(f"TNFA-c{i}", target_id="TNFA", arm_id="TNFA-sh", parent_backbone_id="bb", sequence="A" * 120, t0_pass=True)
+
+    shards = shard_eval_job_spec(
+        {
+            "kind": "ESMFOLD2_SCORE",
+            "environment": "env_esmfold2_full",
+            "candidates": [{"candidate_id": f"TNFA-c{i}", "sequence": "A" * 120} for i in range(9)],
+            "seeds": [42],
+            "n_preds": 9,
+        },
+        target_id="TNFA",
+        vram_gb=17.0,
+        avg_inference_sec=480.0,
+        target_shard_minutes=25.0,
+    )
+    assert len(shards) == 3
+    for idx, sh in enumerate(shards):
+        store.enqueue_job(f"job-sh-{idx}", arm_id="TNFA-sh", target_id="TNFA", requested_vram_gb=17.0, n_preds_planned=3, payload=sh)
+
+    class _ShardBackend:
+        def __init__(self):
+            self.finish_ids: set[str] = set()
+
+        def probe_gpus(self):
+            return [
+                {"host": "n0", "gpu_index": g, "status": "FREE", "free_vram_gb": 24.0, "util_pct": 0}
+                for g in range(3)
+            ]
+
+        def dispatch_job(self, job, gpu):
+            return {"status": "RUNNING", "pid": 100 + gpu["gpu_index"], "remote_workdir": f"/tmp/{job['job_id']}"}
+
+        def inspect_job(self, job):
+            return {"status": "SUCCEEDED" if job["job_id"] in self.finish_ids else "RUNNING"}
+
+        def collect_and_score(self, job, scratch_dir):
+            p = json.loads(job["payload_json"])
+            return [
+                {
+                    "prediction_id": f"pred-{c['candidate_id']}",
+                    "candidate_id": c["candidate_id"],
+                    "arm_id": "TNFA-sh",
+                    "sequence": c["sequence"],
+                    "protocol_digest": "proto",
+                    "seed": 42,
+                    "tier": "T2",
+                    "ipsae_min": 0.56,
+                    "plddt_binder": 88.0,
+                    "inference_sec": 300.0,
+                    "peak_vram_mb": 16000.0,
+                }
+                for c in p["candidates"]
+            ]
+
+        def cleanup_remote(self, job):
+            pass
+
+    backend = _ShardBackend()
+    runner = FlywheelRunner(store, backend, generator=None, config=RunnerConfig(root_dir=tmp_path / "fw", max_concurrent=4))
+    t1 = runner.tick()
+    assert len(t1["dispatched"]) == 3  # All 3 shards dispatched in parallel onto 3 GPUs!
+
+    # Complete shard 0 & shard 1 -> arm stays round_idx=0 & ACTIVE
+    backend.finish_ids = {"job-sh-0", "job-sh-1"}
+    t2 = runner.tick()
+    assert t2["settled"] == 2
+    arm_mid = store.query_all("SELECT round_idx, status FROM arms WHERE arm_id='TNFA-sh'")[0]
+    assert arm_mid["round_idx"] == 0 and arm_mid["status"] == "ACTIVE"
+
+    # Complete final shard 2 -> round_idx advances once to 1 & hits max_rounds=1 -> CONVERGED
+    backend.finish_ids.add("job-sh-2")
+    t3 = runner.tick()
+    assert t3["settled"] == 1
+    arm_end = store.query_all("SELECT round_idx, status FROM arms WHERE arm_id='TNFA-sh'")[0]
+    assert arm_end["round_idx"] == 1 and arm_end["status"] == "CONVERGED"

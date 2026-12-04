@@ -455,12 +455,14 @@ export interface DirectorGate {
   triggers: string[];
   trigger_reason: string;
   enabled: boolean;
+  rsi_alerts?: string[];
   metrics: {
     total_predictions: number;
     new_evals_since_watermark: number;
     min_new_evals: number;
     open_agendas: number;
     idle_targets: string[];
+    new_idle_targets?: string[];
     free_eligible_gpus: number;
     min_idle_gpus: number;
     new_converged_arms: number;
@@ -469,8 +471,11 @@ export interface DirectorGate {
     tokens_24h: number;
     rolling_tokens_per_eval: number;
     max_tokens_per_eval: number;
+    token_efficiency_warn?: boolean;
     cooldown_minutes: number;
     cooldown_remaining_min: number;
+    avg_tokens_per_turn?: number;
+    avg_tool_calls?: number;
   };
 }
 

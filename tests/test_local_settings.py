@@ -21,6 +21,8 @@ def test_unified_settings_defaults_and_preserves_private_env_file(tmp_path: Path
     assert pub["compute_hub_url"] == "http://127.0.0.1:8771"
     assert pub["worker_max_concurrent"] == 4
     assert pub["worker_interval_sec"] == 15.0
+    assert pub["director_cooldown_minutes"] == 0
+    assert pub["director_max_runs_per_day"] == 48
     assert pub["jev_enabled"] is True
     assert pub["jev_model"] == "typesafe/jev-preview"
     assert pub["has_env_file"] is False

@@ -21,8 +21,10 @@ from src.core.store import FlywheelStore, utc_now
 from src.memory import MemoryStore
 from src.rsi.policy import load_strategy_policy
 from src.wiki.vault import ensure_vault_initialized, list_vault_notes
+from src.worker.engine_registry import compute_engine_scorecards
 
 WATERMARK_FLAG_KEY = "director_watermark"
+RSI_BACKOFF_MINUTES = 15.0
 
 
 def _parse_iso(raw: str | None) -> datetime | None:
@@ -151,6 +153,199 @@ def _reap_stale_running(store: FlywheelStore, timeout_sec: int) -> None:
         )
 
 
+def compute_director_rsi_feedback(
+    store: FlywheelStore,
+    mem: MemoryStore | None = None,
+) -> dict[str, Any]:
+    """Deterministic 0-Token RSI audit of exploration redundancy, target marginal ROI, and Director token efficiency."""
+    policy = load_strategy_policy(store)
+    default_max_rounds = int(policy.get("default_arm_max_rounds", 4))
+    targets = store.query_all(
+        "SELECT target_id, molecule_type, ctrl_ipsae_min, calibrated_vram_gb FROM targets ORDER BY target_id"
+    )
+    target_stats: list[dict[str, Any]] = []
+    overchurned_targets: list[dict[str, Any]] = []
+    saturated_target_engines: list[dict[str, Any]] = []
+    high_roi_underexplored: list[dict[str, Any]] = []
+    recommended_max_rounds: dict[str, int] = {}
+
+    for t in targets:
+        tid = str(t["target_id"])
+        ctrl = float(t["ctrl_ipsae_min"] or 0.0)
+        arms = store.query_all(
+            "SELECT arm_id, engine_mode, status, round_idx, stagnant_rounds, gpu_hours_spent, best_single_score, best_floor_score FROM arms WHERE target_id=?",
+            (tid,),
+        )
+        pred_row = store.query_all(
+            """
+            SELECT COUNT(*) AS n, AVG(p.inference_sec) AS avg_sec
+            FROM predictions p
+            JOIN candidates c ON p.candidate_id = c.candidate_id
+            WHERE c.target_id=? AND p.ipsae_min IS NOT NULL
+            """,
+            (tid,),
+        )[0]
+        pred_count = int(pred_row["n"] or 0)
+        avg_sec = float(pred_row["avg_sec"] or 0.0)
+
+        active = [a for a in arms if a["status"] == "ACTIVE"]
+        conv = [a for a in arms if a["status"] == "CONVERGED"]
+        short_conv = [a for a in conv if int(a["round_idx"] or 0) <= 2]
+        best_floor = max((float(a["best_floor_score"]) for a in arms if a["best_floor_score"] is not None), default=0.0)
+        best_single = max((float(a["best_single_score"]) for a in arms if a["best_single_score"] is not None), default=0.0)
+        deficit = round(best_floor - ctrl, 4)
+        single_gap = round(max(0.0, best_single - best_floor), 4)
+
+        # Recommend durable arm lifespan inversely proportional to per-prediction latency
+        if avg_sec > 0 and avg_sec < 90.0:
+            rec_rounds = max(default_max_rounds, 5)
+        elif avg_sec >= 900.0:
+            rec_rounds = max(2, min(default_max_rounds, 3))
+        else:
+            rec_rounds = max(3, default_max_rounds)
+        recommended_max_rounds[tid] = rec_rounds
+
+        # Detect repeated zero-gain convergence on the same (target, engine_mode)
+        by_eng: dict[str, list[dict[str, Any]]] = {}
+        for a in conv:
+            by_eng.setdefault(str(a["engine_mode"]), []).append(a)
+        for eng, eng_arms in by_eng.items():
+            if len(eng_arms) >= 2:
+                eng_best = max((float(a["best_floor_score"] or 0.0) for a in eng_arms), default=0.0)
+                if deficit < 0.0 or eng_best < best_floor - 0.005 or len(eng_arms) >= 3:
+                    saturated_target_engines.append({
+                        "target_id": tid,
+                        "engine_mode": eng,
+                        "converged_arms": len(eng_arms),
+                        "eng_best_floor": round(eng_best, 4),
+                        "target_best_floor": round(best_floor, 4),
+                    })
+
+        if len(short_conv) >= 3:
+            overchurned_targets.append({
+                "target_id": tid,
+                "short_lived_arms": len(short_conv),
+                "total_arms": len(arms),
+                "deficit_to_ctrl": deficit,
+                "recommended_max_rounds": rec_rounds,
+            })
+
+        if len(active) == 0 and (deficit < 0.0 or single_gap >= 0.05 or pred_count < 40):
+            high_roi_underexplored.append({
+                "target_id": tid,
+                "deficit_to_ctrl": deficit,
+                "single_to_floor_gap": single_gap,
+                "pred_count": pred_count,
+                "avg_inference_sec": round(avg_sec, 1),
+                "recommended_max_rounds": rec_rounds,
+            })
+
+        target_stats.append({
+            "target_id": tid,
+            "ctrl": round(ctrl, 4),
+            "best_floor": round(best_floor, 4),
+            "best_single": round(best_single, 4),
+            "deficit_to_ctrl": deficit,
+            "single_to_floor_gap": single_gap,
+            "pred_count": pred_count,
+            "avg_inference_sec": round(avg_sec, 1),
+            "active_arms": len(active),
+            "converged_arms": len(conv),
+            "short_lived_arms": len(short_conv),
+            "recommended_max_rounds": rec_rounds,
+        })
+
+    # Recent Director turn token & tool-call efficiency audit
+    recent_runs = store.query_all(
+        "SELECT run_id, status, tokens_total, duration_sec, actions_json FROM director_runs ORDER BY started_at DESC LIMIT 5"
+    )
+    succ_runs = [r for r in recent_runs if r["status"] == "SUCCEEDED"]
+    tok_vals = [int(r["tokens_total"] or 0) for r in succ_runs if int(r["tokens_total"] or 0) > 0]
+    tool_counts: list[int] = []
+    empty_action_turns = 0
+    for r in succ_runs:
+        acts = json.loads(r.get("actions_json") or "{}") if isinstance(r.get("actions_json"), str) else {}
+        tcs = acts.get("tool_calls") or []
+        tool_counts.append(len(tcs))
+        eff = (
+            len(acts.get("new_arms") or [])
+            + len(acts.get("touched_wiki") or [])
+            + abs(int(acts.get("concepts_delta") or 0))
+            + int(acts.get("agendas_closed") or 0)
+        )
+        if eff == 0:
+            empty_action_turns += 1
+
+    avg_tokens = round(sum(tok_vals) / len(tok_vals)) if tok_vals else 0
+    avg_tools = round(sum(tool_counts) / len(tool_counts), 1) if tool_counts else 0.0
+    high_token_turns = sum(1 for v in tok_vals if v >= 450000)
+
+    stats_24h = store.director_stats_24h()
+    rolling_tpe = (
+        round(int(stats_24h["tokens_24h"]) / max(1, int(stats_24h["evals_24h"])), 1)
+        if int(stats_24h["tokens_24h"]) > 0
+        else 0.0
+    )
+
+    alerts: list[str] = []
+    horon_signals: list[str] = []
+
+    if overchurned_targets:
+        desc = ", ".join(
+            f"{x['target_id']}({x['short_lived_arms']}/{x['total_arms']}条<=2轮, 建议max_rounds>={x['recommended_max_rounds']})"
+            for x in overchurned_targets[:3]
+        )
+        alerts.append(f"[短命臂流失] {desc} 频繁 1–2 轮即收敛导致反复空置与重复唤醒；请给快靶点设 max_rounds=4–5。")
+        horon_signals.append("short_arm_churn")
+
+    if saturated_target_engines:
+        desc = ", ".join(
+            f"{x['target_id']}:{x['engine_mode']}(已收敛{x['converged_arms']}臂, floor={x['eng_best_floor']:.4f})"
+            for x in saturated_target_engines[:3]
+        )
+        alerts.append(f"[同引擎零增益饱和] {desc} 存在重复低收益微调；请切换新引擎/新框架/新表位，或将算力转投高边际收益靶点。")
+        horon_signals.append("engine_zero_gain")
+
+    if high_roi_underexplored:
+        high_roi_underexplored.sort(
+            key=lambda x: (0 if x["deficit_to_ctrl"] < 0 else 1, -x["single_to_floor_gap"], x["pred_count"])
+        )
+        desc = ", ".join(
+            f"{x['target_id']}(Δctrl={x['deficit_to_ctrl']:+.3f}, 未兑现单种差=+{x['single_to_floor_gap']:.3f}, 仅{x['pred_count']}评, 均{x['avg_inference_sec']:.0f}s)"
+            for x in high_roi_underexplored[:4]
+        )
+        alerts.append(f"[高边际ROI欠探索] {desc} 当前 0 活跃臂，应优先一次性补齐持久臂。")
+
+    if high_token_turns >= 1 or avg_tokens >= 450000 or avg_tools >= 7.0:
+        alerts.append(
+            f"[推理Token偏胖] 近 {len(succ_runs)} 轮均耗 {avg_tokens:,} tokens / {avg_tools} 次工具往返（24h={rolling_tpe:,.0f} tok/eval）；"
+            "本简报已预聚合 7 靶点精英与臂状态，请省去串行探测，将 MCP 写入合并在 1–3 次工具轮次内完成。"
+        )
+        horon_signals.append("director_token_bloat")
+
+    if empty_action_turns >= 2:
+        alerts.append(f"[空转预警] 近 {len(succ_runs)} 轮出现 {empty_action_turns} 次零动作回合；若无新战略转向请 1 步快速结束。")
+        horon_signals.append("exploration_redundancy")
+
+    return {
+        "alerts": alerts[:5],
+        "horon_signals": sorted(set(horon_signals)),
+        "overchurned_targets": overchurned_targets,
+        "saturated_target_engines": saturated_target_engines,
+        "high_roi_underexplored": high_roi_underexplored,
+        "recommended_max_rounds": recommended_max_rounds,
+        "target_stats": target_stats,
+        "turn_efficiency": {
+            "recent_succeeded_turns": len(succ_runs),
+            "avg_tokens_per_turn": avg_tokens,
+            "avg_tool_calls": avg_tools,
+            "high_token_turns": high_token_turns,
+            "empty_action_turns": empty_action_turns,
+            "rolling_tokens_per_eval": rolling_tpe,
+        },
+    }
+
+
 def evaluate_wake_gate(
     project_root: Path,
     store: FlywheelStore,
@@ -160,11 +355,11 @@ def evaluate_wake_gate(
     force: bool = False,
     free_gpus: int | None = None,
 ) -> dict[str, Any]:
-    """Deterministic 0-Token watermark gate deciding whether to wake the Pi Research Director."""
+    """Deterministic 0-Token world-state novelty gate with RSI self-regulation (no forced cooldown by default)."""
     cfg = dict(director_cfg or load_local_settings(project_root).get("director") or {})
     enabled = bool(cfg.get("enabled", False))
-    cooldown_min = max(10, int(cfg.get("cooldown_minutes", 45)))
-    max_runs_day = max(1, int(cfg.get("max_runs_per_day", 8)))
+    cooldown_min = max(0, int(cfg.get("cooldown_minutes", 0)))
+    max_runs_day = max(0, int(cfg.get("max_runs_per_day", 48)))
     min_new_evals = max(1, int(cfg.get("min_new_evals", 16)))
     min_idle_gpus = max(1, int(cfg.get("min_idle_gpus", 2)))
     timeout_sec = max(60, int(cfg.get("turn_timeout_sec", 480)))
@@ -175,6 +370,13 @@ def evaluate_wake_gate(
     watermark = store.get_flag(WATERMARK_FLAG_KEY) or {}
     last_pred_count = int(watermark.get("last_pred_count", 0))
     last_run_iso = watermark.get("last_run_at") or (stats.get("last_run") or {}).get("finished_at")
+    has_prev_turn = last_run_iso is not None
+    last_status = str(watermark.get("last_status") or (stats.get("last_run") or {}).get("status") or "")
+    last_effective_actions = watermark.get("last_effective_actions")
+    has_idle_fp = "last_idle_targets" in watermark
+    last_idle_targets = set(str(x) for x in (watermark.get("last_idle_targets") or []))
+    has_agenda_fp = "last_open_agenda_ids" in watermark
+    last_open_agenda_ids = set(str(x) for x in (watermark.get("last_open_agenda_ids") or []))
 
     pred_rows = store.query_all("SELECT COUNT(*) AS n FROM predictions")
     total_preds = int(pred_rows[0]["n"] or 0) if pred_rows else 0
@@ -195,13 +397,29 @@ def evaluate_wake_gate(
         new_converged = int(conv_rows[0]["n"] or 0) if conv_rows else 0
 
     open_agendas = mem.list_agendas(status="OPEN", limit=20)
+    cur_agenda_ids = [str(a["agenda_id"]) for a in open_agendas]
     eff_free_gpus = int(free_gpus) if free_gpus is not None else probe_free_eligible_gpus(project_root)
 
+    # World-state novelty checks: when cooldown_min == 0, wake immediately on genuinely new state
+    # while suppressing identical-world re-wakes if the previous turn already saw the exact same state.
+    new_agenda_ids = [aid for aid in cur_agenda_ids if (not has_agenda_fp or aid not in last_open_agenda_ids)]
+    new_idle_targets = [tid for tid in idle_targets if (not has_idle_fp or tid not in last_idle_targets)]
+    idle_starved_raw = eff_free_gpus >= min_idle_gpus and (
+        len(idle_targets) >= 2 or (eff_free_gpus >= 4 and len(idle_targets) >= 1)
+    )
+
     triggers: list[str] = []
+    suppressed_repeat = False
     if open_agendas:
-        triggers.append("OPEN_AGENDA")
-    if eff_free_gpus >= min_idle_gpus and len(idle_targets) >= 2:
-        triggers.append("IDLE_GPU_STARVATION")
+        if (not has_prev_turn) or bool(new_agenda_ids) or cooldown_min > 0:
+            triggers.append("OPEN_AGENDA")
+        else:
+            suppressed_repeat = True
+    if idle_starved_raw:
+        if (not has_prev_turn) or bool(new_idle_targets) or new_evals >= max(1, min_new_evals // 2) or cooldown_min > 0:
+            triggers.append("IDLE_GPU_STARVATION")
+        else:
+            suppressed_repeat = True
     if new_evals >= min_new_evals:
         triggers.append("NEW_EVAL_DELTA")
     if new_converged > 0:
@@ -210,17 +428,25 @@ def evaluate_wake_gate(
     now = datetime.now(timezone.utc)
     last_dt = _parse_iso(last_run_iso)
     elapsed_min = ((now - last_dt).total_seconds() / 60.0) if last_dt else None
-    # Enforce the full steady cooldown so daily Director budget spreads evenly across 24h
-    # instead of burning all daily runs in a short burst during idle-GPU periods.
-    eff_cooldown = float(cooldown_min)
+
+    # Only apply gentle anti-spin backoff on FAILED/TIMEOUT or 0-action turns when cooldown_min == 0;
+    # productive turns incur zero forced cooldown unless explicitly configured by the user.
+    needs_error_backoff = (
+        cooldown_min == 0
+        and has_prev_turn
+        and (last_status in {"FAILED", "TIMEOUT"} or last_effective_actions == 0)
+    )
+    eff_cooldown = float(cooldown_min) if cooldown_min > 0 else (RSI_BACKOFF_MINUTES if needs_error_backoff else 0.0)
     cooldown_remaining = (
-        max(0.0, round(eff_cooldown - elapsed_min, 1)) if elapsed_min is not None else 0.0
+        max(0.0, round(eff_cooldown - elapsed_min, 1)) if (elapsed_min is not None and eff_cooldown > 0.0) else 0.0
     )
 
     tokens_24h = int(stats["tokens_24h"])
     evals_24h = int(stats["evals_24h"])
     runs_24h = int(stats["runs_24h"])
     rolling_tpe = round(tokens_24h / max(1, evals_24h), 1) if tokens_24h > 0 else 0.0
+    rsi_feedback = compute_director_rsi_feedback(store, mem)
+    token_efficiency_warn = bool(runs_24h >= 2 and tokens_24h > 0 and rolling_tpe > max_tok_per_eval)
 
     should_wake = True
     block_reason: str | None = None
@@ -231,18 +457,15 @@ def evaluate_wake_gate(
     elif not enabled and not force:
         should_wake = False
         block_reason = "DISABLED"
-    elif not force and runs_24h >= max_runs_day:
+    elif not force and max_runs_day > 0 and runs_24h >= max_runs_day:
         should_wake = False
         block_reason = "DAILY_CAP_REACHED"
-    elif not force and runs_24h >= 2 and tokens_24h > 0 and rolling_tpe > max_tok_per_eval:
+    elif not force and elapsed_min is not None and eff_cooldown > 0.0 and elapsed_min < eff_cooldown:
         should_wake = False
-        block_reason = "TOKEN_BUDGET_BREAKER"
-    elif not force and elapsed_min is not None and elapsed_min < eff_cooldown:
-        should_wake = False
-        block_reason = "IN_COOLDOWN"
+        block_reason = "RSI_ERROR_BACKOFF" if needs_error_backoff else "IN_COOLDOWN"
     elif not force and not triggers:
         should_wake = False
-        block_reason = "NO_SCIENTIFIC_DELTA"
+        block_reason = "NO_NEW_DELTA_SINCE_LAST_TURN" if suppressed_repeat else "NO_SCIENTIFIC_DELTA"
 
     if force and not triggers:
         triggers = ["MANUAL_FORCE"]
@@ -253,12 +476,14 @@ def evaluate_wake_gate(
         "triggers": triggers,
         "trigger_reason": "+".join(triggers) if triggers else (block_reason or "IDLE"),
         "enabled": enabled,
+        "rsi_alerts": rsi_feedback["alerts"],
         "metrics": {
             "total_predictions": total_preds,
             "new_evals_since_watermark": new_evals,
             "min_new_evals": min_new_evals,
             "open_agendas": len(open_agendas),
             "idle_targets": idle_targets,
+            "new_idle_targets": new_idle_targets,
             "free_eligible_gpus": eff_free_gpus,
             "min_idle_gpus": min_idle_gpus,
             "new_converged_arms": new_converged,
@@ -267,8 +492,11 @@ def evaluate_wake_gate(
             "tokens_24h": tokens_24h,
             "rolling_tokens_per_eval": rolling_tpe,
             "max_tokens_per_eval": max_tok_per_eval,
+            "token_efficiency_warn": token_efficiency_warn,
             "cooldown_minutes": cooldown_min,
             "cooldown_remaining_min": cooldown_remaining,
+            "avg_tokens_per_turn": rsi_feedback["turn_efficiency"]["avg_tokens_per_turn"],
+            "avg_tool_calls": rsi_feedback["turn_efficiency"]["avg_tool_calls"],
         },
     }
 
@@ -279,38 +507,64 @@ def build_delta_brief(
     mem: MemoryStore,
     gate: dict[str, Any],
 ) -> str:
-    """Build a compact (< 2.5 KB) scientific delta brief + bounded mission contract for Pi."""
+    """Build a pre-bundled, high-density scientific delta brief + RSI self-regulation feedback for Pi."""
     targets = store.query_all(
         "SELECT target_id, molecule_type, ctrl_ipsae_min, calibrated_vram_gb FROM targets ORDER BY target_id"
     )
     policy = load_strategy_policy(store)
     open_agendas = mem.list_agendas(status="OPEN", limit=10)
+    rsi_fb = compute_director_rsi_feedback(store, mem)
+    rec_rounds_map = rsi_fb["recommended_max_rounds"]
+    tstat_map = {x["target_id"]: x for x in rsi_fb["target_stats"]}
 
     target_lines: list[tuple[float, str]] = []
     for t in targets:
         tid = str(t["target_id"])
         ctrl = float(t["ctrl_ipsae_min"] or 0.0)
+        ts = tstat_map.get(tid) or {}
         arms = store.query_all(
-            "SELECT arm_id, engine_mode, status, round_idx, best_floor_score, best_single_score FROM arms WHERE target_id=?",
+            "SELECT arm_id, engine_mode, status, round_idx, best_floor_score, best_single_score FROM arms WHERE target_id=? ORDER BY updated_at DESC",
             (tid,),
         )
         active = [a for a in arms if a["status"] == "ACTIVE"]
         conv = [a for a in arms if a["status"] == "CONVERGED"]
-        best_floor = max((float(a["best_floor_score"]) for a in arms if a["best_floor_score"] is not None), default=0.0)
-        best_single = max((float(a["best_single_score"]) for a in arms if a["best_single_score"] is not None), default=0.0)
+        best_floor = float(ts.get("best_floor", 0.0))
+        best_single = float(ts.get("best_single", 0.0))
+        avg_sec = float(ts.get("avg_inference_sec", 0.0))
+        pred_cnt = int(ts.get("pred_count", 0))
+        short_cnt = int(ts.get("short_lived_arms", 0))
+        rec_r = int(rec_rounds_map.get(tid, policy.get("default_arm_max_rounds", 4)))
+
+        elites = store.map_elites_grid(tid, limit_clusters=2)
+        elite_str = "; ".join(
+            f"{e['candidate_id']}(fl={e['ipsae_worst'] if e.get('ipsae_worst') is not None else e.get('ipsae_mean')}, "
+            f"n={e['n_seeds']}, cif={'Y' if e.get('cif_relpath') else 'N'}, pae={'Y' if e.get('pae_u8_relpath') else 'N'})"
+            for e in elites
+        ) or "none"
+        act_str = ", ".join(f"{a['arm_id']}[{a['engine_mode']} r={a['round_idx']}]" for a in active[:3]) or "IDLE"
         sig_rows = store.query_all(
             "SELECT diagnostic_sig, COUNT(*) AS n FROM candidates WHERE target_id=? AND diagnostic_sig IS NOT NULL GROUP BY diagnostic_sig ORDER BY n DESC LIMIT 3",
             (tid,),
         )
         sigs = ", ".join(f"{r['diagnostic_sig']}:{r['n']}" for r in sig_rows) or "none"
         deficit = best_floor - ctrl
-        urgency = (deficit if len(active) == 0 else deficit + 0.25)
+        single_gap = max(0.0, best_single - best_floor)
+        urgency = (deficit - 0.15 * single_gap) if len(active) == 0 else (deficit + 0.30)
         line = (
-            f"- {tid} ({t['molecule_type']}): ctrl={ctrl:.4f}, best_floor={best_floor:.4f} (Δ={deficit:+.4f}), "
-            f"best_single={best_single:.4f}, active_arms={len(active)}, converged={len(conv)}, top_sigs=[{sigs}]"
+            f"- {tid} ({t['molecule_type']}, {pred_cnt}评, 均{avg_sec:.0f}s/评, 建议max_rounds={rec_r}): "
+            f"ctrl={ctrl:.4f}, floor={best_floor:.4f} (Δ={deficit:+.4f}), single={best_single:.4f} (gap=+{single_gap:.4f}) | "
+            f"active=[{act_str}] | conv={len(conv)}(短命={short_cnt}) | top2=[{elite_str}] | sigs=[{sigs}]"
         )
         target_lines.append((urgency, line))
     target_lines.sort(key=lambda x: x[0])
+
+    # Pre-bundled engine scorecard summary so Pi avoids extra discovery calls
+    eng_cards = compute_engine_scorecards(store)
+    eng_line = " | ".join(
+        f"{c['mode']}: arms={c['arms']} cands={c['candidates']} strong={c['strong_hits']} max={c['max_ipsae']}"
+        for c in eng_cards
+        if int(c.get("arms") or 0) > 0 or int(c.get("candidates") or 0) > 0
+    ) or "暂无引擎成绩单"
 
     agenda_lines = [
         f"- [{a['agenda_id']}] target={a.get('target_id') or 'GLOBAL'} type={a['agenda_type']} "
@@ -319,38 +573,41 @@ def build_delta_brief(
         for a in open_agendas[:6]
     ] or ["- (none)"]
 
+    rsi_alert_lines = [f"- {al}" for al in (rsi_fb.get("alerts") or [])] or [
+        "- 当前探索效率健康，无短命臂流失或 Token 冗余告警。"
+    ]
+
     m = gate.get("metrics") or {}
     ready_envs = probe_ready_envs(project_root)
     ready_line = ", ".join(ready_envs) if ready_envs else "protein.rfd4.v1, protein.mpnn.v1, protein.esmfold2.v1"
     free_gpus_cnt = int(m.get("free_eligible_gpus", 0))
-    idle_cnt = len(m.get("idle_targets") or [])
-    arm_quota_hint = (
-        "2–3 条覆盖不同空置/短板靶点、带差异化假设的新臂（`open_or_update_arm`，建议 `max_rounds=2..3`），充分喂饱当前空闲 GPU 队列"
-        if (free_gpus_cnt >= 4 and idle_cnt >= 3)
-        else "1–2 条有差异化假设的新探索或精修臂（`open_or_update_arm`，建议 `max_rounds=2..3`），让空闲 GPU 立刻高效运转"
-    )
+    idle_targets_list = list(m.get("idle_targets") or [])
+    idle_cnt = len(idle_targets_list)
+    shard_min = float(policy.get("target_shard_minutes", 25.0))
+
     brief = "\n".join(
         [
-            "你是 Protein Studio 的自主科研主脑（Research Director）。你的长期核心目标：在锁定官方评测协议（ESMFold2 fp32 + full_msa + asym ipSAE_min）下持续提升 7 靶点 Worst-Floor 得分与结构多样性。",
-            f"本次唤醒触发原因: {gate.get('trigger_reason')} | 空闲可用 GPU: {free_gpus_cnt} | 空置靶点数: {idle_cnt} | 新增官方评价: {m.get('new_evals_since_watermark', 0)} | 当前 gen:eval={policy['gen_eval_slot_ratio']:.2f}",
-            f"当前集群已就绪环境 (READY): {ready_line}（端到端可执行引擎：`BREADTH_DE_NOVO` [RFD4 De Novo + MPNN + ESMFold2]、`PARTIAL_DIFFUSION`、`LOCAL_CDR_EVOLVE`、`POINT_POLISH`；请避免派发到未就绪环境）",
+            "你是 Protein Studio 的自主科研主脑（Research Director）。长期目标：在锁定官方评测协议（ESMFold2 fp32 + full_msa + asym ipSAE_min）下最大化 7 靶点 Worst-Floor 得分与结构多样性，并通过 RSI 持续优化自身推理与探索效率。",
+            f"触发原因: {gate.get('trigger_reason')} | 空闲可用 GPU: {free_gpus_cnt} | 空置靶点({idle_cnt}): {', '.join(idle_targets_list) or '无'} | 新增评价: {m.get('new_evals_since_watermark', 0)} | gen:eval={policy['gen_eval_slot_ratio']:.2f} | 分片目标={shard_min:.0f}m/片",
+            f"集群 READY 环境: {ready_line}（端到端可执行：`BREADTH_DE_NOVO`、`PARTIAL_DIFFUSION`、`LOCAL_CDR_EVOLVE`、`POINT_POLISH`；已启用运行时自适应多卡评测分片）",
+            f"引擎实证成绩单: {eng_line}",
             "",
-            "## 七靶点实时态势（按紧迫度排序）",
+            "## 七靶点预聚合态势（已内联 Top-2 簇精英与 CIF/PAE 可用性，按紧迫度排序）",
             *[ln for _, ln in target_lines],
+            "",
+            "## RSI 探索效率与防冗余自省反馈（请据此主动规避低效耗 Token 与无效重复探索）",
+            *rsi_alert_lines,
             "",
             "## 待处理 Horon 研究议程 (OPEN)",
             *agenda_lines,
             "",
-            "## 本轮收敛交付契约（严格防 Token 浪费与垃圾输出）",
-            "1. 聚焦最紧迫的短板或空置靶点（优先低于 ctrl 对照线、挂有 OPEN 议程或 0 活跃臂的靶点）。",
-            "2. 先调用只读 MCP 工具（`research_status` / `top_elites` / `wiki_query` / `memory_recall`）核对实证数据、集群算力与历史教训，绝不凭空臆造结论。",
-            "3. 所有 Horon 记忆与策略变更均遵循原生 Post-Commit + Rollback（直接生效并留基线快照，不阻塞）：",
-            "   - 将可证伪的实验复盘、表位/失败签名诊断或模型选择结论增量追加到 Obsidian Vault（`wiki_write`，最多 1–2 篇，必须带真实数值证据与 `[[wikilinks]]`）；",
-            "   - 如有值得沉淀的跨轮次规律，写入 ≤ 2 条精炼 Horon 概念（`memory_upsert`，在 `evidence.display_title` 中附 4–10 字中文标题与 `kb_path` 指向对应笔记）；",
-            f"   - 为当前瓶颈/空置靶点开启 {arm_quota_hint}；",
-            "   - 处理完毕的议程通过 `evolution_review(action=\"update_agenda\", ...)` 标记为 `IN_PROGRESS` 或 `DONE`。",
-            "4. 绝对红线：严禁修改锁定裁判文件（`esmfold2_runner.py`、`metrics.py`、`submit_gate.py`）。",
-            "5. 完成后立即结束本轮，并在回复末尾输出一行紧凑 JSON 总结：",
+            "## 本轮高效收敛契约（以 RSI 自省替代僵化限流）",
+            "1. **省去重复只读探测**：上方已内联 7 靶点实测分数、Top-2 精英 `candidate_id`、CIF/PAE 状态与引擎成绩单。仅在确实需要查阅某篇 Wiki 历史细节或 Horon 记忆时再调用 `wiki_query`/`memory_recall`，尽量将本轮工具往返控制在 **1–3 次**（优先单次批量执行 MCP 动作），显著压低无谓上下文 Token。",
+            "2. **一次性补齐高边际 ROI 空置靶点 & 杜绝短命臂**：当存在空闲 GPU 与空置靶点时，优先覆盖所有有真实提升空间的空置靶点（特别是低于 `ctrl` 或单种子-floor 差额大的靶点），并按上表 `建议max_rounds`（通常 `3–5` 轮）配置持久臂；对已连续零增益饱和的 `(target, engine)` 严禁重复微调，必须切换引擎/框架/表位或跳过。",
+            "3. **原生 Post-Commit + Rollback**：有新实证结论才增量写入 Obsidian Vault（`wiki_write`，最多 1–2 篇，带数值证据与 `[[wikilinks]]`）及精炼 Horon 概念（`memory_upsert`，含 `evidence.display_title` 与 `kb_path`）；可通过 `evolution_review` 结单议程或温和微调 `strategy_policy`（含 `target_shard_minutes`/`default_arm_max_rounds`）。",
+            "4. **允许零冗余退出**：若经核对所有高 ROI 靶点均在高效推进、无需新臂或战略转向，请直接 1 步结束并输出 `actions: []`，切勿为了填满格式制造垃圾臂或水文。",
+            "5. **绝对红线**：严禁修改锁定裁判文件（`esmfold2_runner.py`、`metrics.py`、`submit_gate.py`）。",
+            "6. 完成后在末尾输出一行紧凑 JSON 总结：",
             '```json\n{"conclusion": "<一句简明中文科研结论>", "actions": ["<动作1>", "<动作2>"]}\n```',
         ]
     )
@@ -616,9 +873,24 @@ def run_director_once(
             exit_code=exit_code,
         )
 
-        # Advance watermark so identical state will not immediately re-trigger
+        # Advance world-state watermark so identical post-turn state never spins without real new delta
         pred_rows = store.query_all("SELECT COUNT(*) AS n FROM predictions")
         cur_preds = int(pred_rows[0]["n"] or 0) if pred_rows else 0
+        post_active_by_target = Counter(
+            str(r["target_id"]) for r in store.query_all("SELECT target_id FROM arms WHERE status='ACTIVE'")
+        )
+        post_idle_targets = [
+            str(t["target_id"])
+            for t in store.query_all("SELECT target_id FROM targets ORDER BY target_id")
+            if post_active_by_target.get(str(t["target_id"]), 0) == 0
+        ]
+        post_agenda_ids = [str(a["agenda_id"]) for a in mem.list_agendas(status="OPEN", limit=20)]
+        effective_actions = (
+            len(new_arms)
+            + len(touched_notes)
+            + abs(post_concepts - pre_concepts)
+            + max(0, pre_open_agendas - post_open_agendas)
+        )
         store.set_flag(
             WATERMARK_FLAG_KEY,
             {
@@ -626,6 +898,9 @@ def run_director_once(
                 "last_run_at": utc_now(),
                 "last_run_id": run_id,
                 "last_status": status,
+                "last_idle_targets": post_idle_targets,
+                "last_open_agenda_ids": post_agenda_ids,
+                "last_effective_actions": effective_actions,
             },
         )
 
