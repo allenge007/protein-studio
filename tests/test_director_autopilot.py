@@ -76,6 +76,16 @@ def test_director_wake_gate_budget_cooldown_and_triggers(tmp_path: Path):
     g3 = evaluate_wake_gate(tmp_path, store, mem, free_gpus=2)
     assert g3["should_wake"] is True and "IDLE_GPU_STARVATION" in g3["triggers"]
 
+    # 4b) Steady cooldown: IDLE_GPU_STARVATION must NOT halve cooldown_minutes (prevents daily-cap burnout)
+    from datetime import datetime, timedelta, timezone
+
+    twenty_five_min_ago = (datetime.now(timezone.utc) - timedelta(minutes=25)).isoformat()
+    store.set_flag("director_watermark", {"last_pred_count": 0, "last_run_at": twenty_five_min_ago})
+    g3_cool = evaluate_wake_gate(tmp_path, store, mem, free_gpus=6)
+    assert g3_cool["should_wake"] is False and g3_cool["block_reason"] == "IN_COOLDOWN"
+    assert g3_cool["metrics"]["cooldown_remaining_min"] >= 19.0
+    store.set_flag("director_watermark", {"last_pred_count": 0, "last_run_at": None})
+
     # 5) Daily cap blocks wake-ups once max_runs_per_day reached
     for i in range(4):
         rid = f"dir-cap-{i}"

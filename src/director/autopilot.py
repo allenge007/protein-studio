@@ -55,10 +55,25 @@ def probe_free_eligible_gpus(project_root: Path, *, min_vram_gb: float = 17.0) -
         client = ComputeHubClient(
             cfg["compute_hub_url"],
             token_file=cfg.get("compute_hub_token_file") or None,
-            timeout=6.0,
+            timeout=3.5,
         )
-        res = client.list_gpus(min_vram_gb=min_vram_gb, refresh=False)
-        gpus = res.get("gpus", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+        gpus: list[dict[str, Any]] = []
+        try:
+            res = client.list_gpus(min_vram_gb=min_vram_gb, refresh=False)
+            gpus = res.get("gpus", []) if isinstance(res, dict) else (res if isinstance(res, list) else [])
+        except Exception:
+            gpus = []
+        if not gpus:
+            # Fallback to static RTAI pool if an elastic pool probe transiently times out
+            try:
+                res_rtai = client.list_gpus(min_vram_gb=min_vram_gb, provider_id="rtai", refresh=False)
+                gpus = (
+                    res_rtai.get("gpus", [])
+                    if isinstance(res_rtai, dict)
+                    else (res_rtai if isinstance(res_rtai, list) else [])
+                )
+            except Exception:
+                gpus = []
         cnt = 0
         for g in gpus:
             if not isinstance(g, dict):
@@ -195,8 +210,9 @@ def evaluate_wake_gate(
     now = datetime.now(timezone.utc)
     last_dt = _parse_iso(last_run_iso)
     elapsed_min = ((now - last_dt).total_seconds() / 60.0) if last_dt else None
-    urgent = "OPEN_AGENDA" in triggers or "IDLE_GPU_STARVATION" in triggers
-    eff_cooldown = max(10.0, cooldown_min / 2.0) if urgent else float(cooldown_min)
+    # Enforce the full steady cooldown so daily Director budget spreads evenly across 24h
+    # instead of burning all daily runs in a short burst during idle-GPU periods.
+    eff_cooldown = float(cooldown_min)
     cooldown_remaining = (
         max(0.0, round(eff_cooldown - elapsed_min, 1)) if elapsed_min is not None else 0.0
     )
@@ -306,11 +322,18 @@ def build_delta_brief(
     m = gate.get("metrics") or {}
     ready_envs = probe_ready_envs(project_root)
     ready_line = ", ".join(ready_envs) if ready_envs else "protein.rfd4.v1, protein.mpnn.v1, protein.esmfold2.v1"
+    free_gpus_cnt = int(m.get("free_eligible_gpus", 0))
+    idle_cnt = len(m.get("idle_targets") or [])
+    arm_quota_hint = (
+        "2–3 条覆盖不同空置/短板靶点、带差异化假设的新臂（`open_or_update_arm`，建议 `max_rounds=2..3`），充分喂饱当前空闲 GPU 队列"
+        if (free_gpus_cnt >= 4 and idle_cnt >= 3)
+        else "1–2 条有差异化假设的新探索或精修臂（`open_or_update_arm`，建议 `max_rounds=2..3`），让空闲 GPU 立刻高效运转"
+    )
     brief = "\n".join(
         [
             "你是 Protein Studio 的自主科研主脑（Research Director）。你的长期核心目标：在锁定官方评测协议（ESMFold2 fp32 + full_msa + asym ipSAE_min）下持续提升 7 靶点 Worst-Floor 得分与结构多样性。",
-            f"本次唤醒触发原因: {gate.get('trigger_reason')} | 空闲可用 GPU: {m.get('free_eligible_gpus', 0)} | 新增官方评价: {m.get('new_evals_since_watermark', 0)} | 当前 gen:eval={policy['gen_eval_slot_ratio']:.2f}",
-            f"当前集群已就绪环境 (READY): {ready_line}（请优先选择已就绪环境对应的引擎模式：BREADTH_DE_NOVO / PARTIAL_DIFFUSION / LOCAL_CDR_EVOLVE / POINT_POLISH，避免派发到未就绪环境导致卡死）",
+            f"本次唤醒触发原因: {gate.get('trigger_reason')} | 空闲可用 GPU: {free_gpus_cnt} | 空置靶点数: {idle_cnt} | 新增官方评价: {m.get('new_evals_since_watermark', 0)} | 当前 gen:eval={policy['gen_eval_slot_ratio']:.2f}",
+            f"当前集群已就绪环境 (READY): {ready_line}（端到端可执行引擎：`BREADTH_DE_NOVO` [RFD4 De Novo + MPNN + ESMFold2]、`PARTIAL_DIFFUSION`、`LOCAL_CDR_EVOLVE`、`POINT_POLISH`；请避免派发到未就绪环境）",
             "",
             "## 七靶点实时态势（按紧迫度排序）",
             *[ln for _, ln in target_lines],
@@ -319,12 +342,12 @@ def build_delta_brief(
             *agenda_lines,
             "",
             "## 本轮收敛交付契约（严格防 Token 浪费与垃圾输出）",
-            "1. 聚焦最紧迫的 1–2 个短板或空置靶点（优先低于 ctrl 对照线、挂有 OPEN 议程或 0 活跃臂的靶点）。",
-            "2. 先调用只读 MCP 工具（`research_status` / `top_elites` / `wiki_query` / `memory_recall`）核对实证数据与历史教训，绝不凭空臆造结论。",
+            "1. 聚焦最紧迫的短板或空置靶点（优先低于 ctrl 对照线、挂有 OPEN 议程或 0 活跃臂的靶点）。",
+            "2. 先调用只读 MCP 工具（`research_status` / `top_elites` / `wiki_query` / `memory_recall`）核对实证数据、集群算力与历史教训，绝不凭空臆造结论。",
             "3. 所有 Horon 记忆与策略变更均遵循原生 Post-Commit + Rollback（直接生效并留基线快照，不阻塞）：",
             "   - 将可证伪的实验复盘、表位/失败签名诊断或模型选择结论增量追加到 Obsidian Vault（`wiki_write`，最多 1–2 篇，必须带真实数值证据与 `[[wikilinks]]`）；",
             "   - 如有值得沉淀的跨轮次规律，写入 ≤ 2 条精炼 Horon 概念（`memory_upsert`，在 `evidence.display_title` 中附 4–10 字中文标题与 `kb_path` 指向对应笔记）；",
-            "   - 为当前瓶颈/空置靶点开启 1–2 条有差异化假设的新探索或精修臂（`open_or_update_arm`），让空闲 GPU 立刻高效运转；",
+            f"   - 为当前瓶颈/空置靶点开启 {arm_quota_hint}；",
             "   - 处理完毕的议程通过 `evolution_review(action=\"update_agenda\", ...)` 标记为 `IN_PROGRESS` 或 `DONE`。",
             "4. 绝对红线：严禁修改锁定裁判文件（`esmfold2_runner.py`、`metrics.py`、`submit_gate.py`）。",
             "5. 完成后立即结束本轮，并在回复末尾输出一行紧凑 JSON 总结：",

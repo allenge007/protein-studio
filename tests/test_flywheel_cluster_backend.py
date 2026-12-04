@@ -400,3 +400,157 @@ def test_cluster_backend_unique_attempt_dir_and_blocked_fallback(tmp_path: Path,
     assert res2["status"] == "RUNNING"
     assert res2["pid"] == 4321
     assert seen_job_dirs[1].endswith("/.cluster-jobs/job-GLP1R-retry-a2")
+
+
+def _write_bonded_complex_cif(path: Path, *, target_len: int, binder_seq: str, binder_chain: str = "B") -> Path:
+    """Create a synthetic complex CIF with realistic ~1.33 A C-N peptide bonds so fragments stay contiguous."""
+    import gemmi
+
+    aa3 = {
+        "A": "ALA", "C": "CYS", "D": "ASP", "E": "GLU", "F": "PHE", "G": "GLY", "H": "HIS",
+        "I": "ILE", "K": "LYS", "L": "LEU", "M": "MET", "N": "ASN", "P": "PRO", "Q": "GLN",
+        "R": "ARG", "S": "SER", "T": "THR", "V": "VAL", "W": "TRP", "Y": "TYR",
+    }
+    st = gemmi.Structure()
+    model = st.add_model(gemmi.Model(1))
+
+    def _add_chain(cid: str, seq: str, y_off: float) -> None:
+        ch = model.add_chain(gemmi.Chain(cid))
+        for i, aa in enumerate(seq):
+            res = gemmi.Residue()
+            res.name = aa3.get(aa, "ALA")
+            res.seqid = gemmi.SeqId(i + 1, " ")
+            x0 = i * 3.8
+            for aname, dx, dy, elem in (("N", 0.0, 0.0, "N"), ("CA", 1.45, 0.4, "C"), ("C", 2.55, 0.0, "C"), ("O", 2.8, -1.1, "O")):
+                atom = gemmi.Atom()
+                atom.name = aname
+                atom.element = gemmi.Element(elem)
+                atom.pos = gemmi.Position(x0 + dx, y_off + dy, 0.0)
+                res.add_atom(atom)
+            ch.add_residue(res)
+
+    _add_chain("A", "A" * target_len, 0.0)
+    _add_chain(binder_chain, binder_seq, 6.0)
+    st.make_mmcif_document().write_file(str(path))
+    return path
+
+
+def test_rfd4_denovo_staging_and_settlement_vhh_and_minibinder(tmp_path: Path):
+    import shutil
+    from src.compute.hub_provider import _KIND_TO_HUB_ENV
+    from src.science.generators.rfd4 import H_NBBCII10_DEFAULTS
+
+    assert _KIND_TO_HUB_ENV["RFD4_DENOVO_GEN"] == "protein.rfd4.v1"
+
+    repo_root = Path(__file__).resolve().parents[1]
+    c_cfg, e_cfg = _write_fake_configs(tmp_path)
+    store = FlywheelStore(tmp_path / "fw.sqlite")
+
+    # 1) VHH target (TNFA-like, UniProt offset 77..116)
+    shared_vhh = tmp_path / "shared_TNFA"
+    shared_vhh.mkdir()
+    (shared_vhh / "target_input.json").write_text(json.dumps({
+        "residue_range": [77, 116],
+        "chains": [{"id": "A", "sequence": "A" * 40, "msa": "target_cached.a3m"}],
+    }))
+    store.upsert_target(
+        "TNFA", molecule_type="VHH", len_min=100, len_max=150,
+        construct_sha256="sha-t", shared_dir=str(shared_vhh), ctrl_ipsae_min=0.53, calibrated_vram_gb=18.0,
+    )
+    store.create_arm("TNFA-denovo", target_id="TNFA", epitope_id="E1", engine_mode="BREADTH_DE_NOVO", recipe={})
+    parent_vhh_cif = _write_bonded_complex_cif(tmp_path / "tnfa_parent.cif", target_len=40, binder_seq=_vhh_seq())
+    store.record_candidate(
+        "tnfa-c1", target_id="TNFA", arm_id="TNFA-denovo", parent_backbone_id="bb",
+        sequence=_vhh_seq(), t0_pass=True, cif_relpath=str(parent_vhh_cif),
+    )
+
+    backend = ClusterComputeBackend(
+        repo_root, store, cluster_cfg_path=c_cfg, executors_cfg_path=e_cfg, state_dir=tmp_path / "cstate"
+    )
+    backend.project_root = repo_root
+
+    stage_vhh = tmp_path / "stage_denovo_vhh"
+    stage_vhh.mkdir()
+    _, meta_vhh = backend._stage_rfd4_denovo(
+        {"job_id": "job-dn-vhh", "target_id": "TNFA"},
+        {"kind": "RFD4_DENOVO_GEN", "molecule_type": "VHH", "count": 2, "seed": 42, "hotspots": ["A85", "A95"]},
+        stage_vhh,
+    )
+    spec_vhh = json.loads((stage_vhh / "generator_spec.json").read_text())
+    assert spec_vhh["adapter"] == "rfd4_proteina"
+    assert spec_vhh["framework_pdb"] == "h-NbBCII10.pdb"
+    assert (stage_vhh / "h-NbBCII10.pdb").is_file()
+    assert (stage_vhh / "rfd4_target.pdb").is_file()
+    assert "H1:7-7" in spec_vhh["rfd4_contig"] and "H3:12-12" in spec_vhh["rfd4_contig"]
+    assert "C_HOT" in spec_vhh["rfd4_conditions"] and "2" in spec_vhh["rfd4_conditions"]["C_CRDGRP"]
+    assert meta_vhh["mapped_hotspots"] == ["A/9", "A/19"]
+
+    # Build a synthetic generated VHH CIF with exact conserved h-NbBCII10 framework + CDRs (7 + 6 + 12)
+    fw = H_NBBCII10_DEFAULTS["expected_framework_seq"]
+    vhh_gen_seq = fw[:25] + ("G" * 7) + fw[25:44] + ("S" * 6) + fw[44:85] + ("Y" * 12) + fw[85:]
+    assert len(vhh_gen_seq) == 25 + 7 + 19 + 6 + 41 + 12 + 10
+    extract_vhh = tmp_path / "extract_vhh"
+    (extract_vhh / "output").mkdir(parents=True)
+    _write_bonded_complex_cif(extract_vhh / "output/backbone_0.cif", target_len=40, binder_seq=vhh_gen_seq, binder_chain="H")
+
+    settled_vhh = backend._settle_extracted_outputs(
+        {"job_id": "job-dn-vhh", "target_id": "TNFA", "arm_id": "TNFA-denovo"},
+        {"wall_time_sec": 35.0, "peak_job_memory_mb": 3800.0},
+        extract_vhh,
+        {"kind": "RFD4_DENOVO_GEN", "molecule_type": "VHH", "mpnn_count": 6, "stage_meta": meta_vhh},
+    )
+    assert settled_vhh["summary"]["produced"] == 1
+    assert settled_vhh["next_jobs"][0]["kind"] == "PROTEINMPNN_DESIGN"
+    bb0 = settled_vhh["next_jobs"][0]["backbones"][0]
+    assert bb0["binder_chain"] == "H"
+    assert len(bb0["design_positions"]) == 7 + 6 + 12
+    handoff_vhh = Path(settled_vhh["next_jobs"][0]["handoff_dir"])
+    if handoff_vhh.exists():
+        shutil.rmtree(handoff_vhh, ignore_errors=True)
+
+    # 2) Minibinder target (IL7RA-like)
+    shared_mb = tmp_path / "shared_IL7RA"
+    shared_mb.mkdir()
+    (shared_mb / "target_input.json").write_text(json.dumps({
+        "residue_range": [1, 40],
+        "chains": [{"id": "A", "sequence": "A" * 40, "msa": "target_cached.a3m"}],
+    }))
+    store.upsert_target(
+        "IL7RA", molecule_type="minibinder", len_min=40, len_max=100,
+        construct_sha256="sha-i", shared_dir=str(shared_mb), ctrl_ipsae_min=0.45, calibrated_vram_gb=16.0,
+    )
+    store.create_arm("IL7RA-denovo", target_id="IL7RA", epitope_id="E1", engine_mode="BREADTH_DE_NOVO", recipe={})
+    parent_mb_cif = _write_bonded_complex_cif(tmp_path / "il7ra_parent.cif", target_len=40, binder_seq="A" * 60)
+    store.record_candidate(
+        "il7ra-c1", target_id="IL7RA", arm_id="IL7RA-denovo", parent_backbone_id="bb",
+        sequence="A" * 60, t0_pass=True, cif_relpath=str(parent_mb_cif),
+    )
+
+    stage_mb = tmp_path / "stage_denovo_mb"
+    stage_mb.mkdir()
+    _, meta_mb = backend._stage_rfd4_denovo(
+        {"job_id": "job-dn-mb", "target_id": "IL7RA"},
+        {"kind": "RFD4_DENOVO_GEN", "molecule_type": "minibinder", "binder_length": 60, "count": 2, "seed": 99},
+        stage_mb,
+    )
+    spec_mb = json.loads((stage_mb / "generator_spec.json").read_text())
+    assert spec_mb["adapter"] == "rfd4_proteina"
+    assert spec_mb["rfd4_contig"] == "A1-40,/0,60-60"
+    assert spec_mb.get("framework_pdb") is None
+
+    extract_mb = tmp_path / "extract_mb"
+    (extract_mb / "output").mkdir(parents=True)
+    shutil.copy2(parent_mb_cif, extract_mb / "output/backbone_0.cif")
+    settled_mb = backend._settle_extracted_outputs(
+        {"job_id": "job-dn-mb", "target_id": "IL7RA", "arm_id": "IL7RA-denovo"},
+        {"wall_time_sec": 28.0, "peak_job_memory_mb": 3200.0},
+        extract_mb,
+        {"kind": "RFD4_DENOVO_GEN", "molecule_type": "minibinder", "mpnn_count": 6, "stage_meta": meta_mb},
+    )
+    assert settled_mb["summary"]["produced"] == 1
+    bb_mb = settled_mb["next_jobs"][0]["backbones"][0]
+    assert bb_mb["binder_chain"] == "B"
+    assert bb_mb["design_positions"] == list(range(1, 61))
+    handoff_mb = Path(settled_mb["next_jobs"][0]["handoff_dir"])
+    if handoff_mb.exists():
+        shutil.rmtree(handoff_mb, ignore_errors=True)

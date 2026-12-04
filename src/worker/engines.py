@@ -25,8 +25,13 @@ from src.science.generators.local_cdr_evolve import (
     select_editable_cdr_sites,
 )
 from src.science.generators.rfd4 import (
+    build_vhh_contig_and_layout,
+    extract_cif_sequence_masks,
+    map_hotspots_to_rfd4,
     prepare_rfd4_partial_complex,
     resolve_vhh_cdr_positions,
+    resolve_vhh_framework_metadata,
+    split_target_fragments,
     validate_partial_fraction,
 )
 from src.science.scoring.diagnostics import dequantize_pae_u8
@@ -396,6 +401,254 @@ class ClusterComputeBackend:
         }
         return cmd, meta
 
+    def _extract_target_pdb_for_denovo(
+        self,
+        target_id: str,
+        t_row: dict[str, Any],
+        payload: dict[str, Any],
+        out_pdb: Path,
+        *,
+        max_target_residues: int = 720,
+    ) -> Path:
+        """Resolve or extract a clean target-only PDB (with canonical chain IDs & UniProt numbering) for RFD4 De Novo."""
+        explicit = payload.get("target_pdb")
+        if explicit:
+            p = Path(explicit)
+            if not p.is_absolute():
+                p = self.project_root / p
+            if p.is_file():
+                shutil.copy2(p, out_pdb)
+                return out_pdb
+
+        shared_dir = Path(t_row["shared_dir"])
+        if not shared_dir.is_absolute():
+            shared_dir = self.project_root / shared_dir
+        for cand_name in ("target_prepared.pdb", "target.pdb", "target.cif"):
+            cand_p = shared_dir / cand_name
+            if cand_p.is_file():
+                st = gemmi.read_structure(str(cand_p))
+                st.write_pdb(str(out_pdb))
+                return out_pdb
+
+        # Extract canonical target chains from the best available folded complex CIF on disk
+        c_rows = self.store.query_all(
+            """
+            SELECT c.cif_relpath FROM candidates c
+            LEFT JOIN predictions p ON c.candidate_id = p.candidate_id
+            WHERE c.target_id=? AND c.cif_relpath IS NOT NULL AND c.cif_relpath != ''
+            GROUP BY c.candidate_id
+            ORDER BY MAX(COALESCE(p.ipsae_min, 0.0)) DESC, c.candidate_id ASC
+            LIMIT 20
+            """,
+            (target_id,),
+        )
+        cif_path: Path | None = None
+        for r in c_rows:
+            raw_p = Path(str(r["cif_relpath"]))
+            cand_p = raw_p if raw_p.is_absolute() else (self.project_root / raw_p)
+            if cand_p.is_file():
+                cif_path = cand_p
+                break
+        if cif_path is None:
+            raise FileNotFoundError(
+                f"No target PDB or folded complex CIF available on disk for RFD4 De Novo target {target_id}"
+            )
+
+        target_input_path = shared_dir / "target_input.json"
+        declared_chains: list[dict[str, Any]] = []
+        r0 = 1
+        r1 = 0
+        if target_input_path.is_file():
+            ti = json.loads(target_input_path.read_text(encoding="utf-8"))
+            declared_chains = list(ti.get("chains") or [])
+            rr = ti.get("residue_range") or [1, 0]
+            if len(rr) == 2:
+                r0, r1 = int(rr[0]), int(rr[1])
+
+        st = gemmi.read_structure(str(cif_path))
+        model = st[0]
+        poly_chains = [
+            (ch, [r for r in ch if r.het_flag == "A" and r.find_atom("CA", "*") is not None])
+            for ch in model
+        ]
+        poly_chains = [(ch, rs) for ch, rs in poly_chains if rs]
+        if len(poly_chains) < 2:
+            raise ValueError(f"Complex CIF {cif_path} has fewer than 2 polymer chains")
+
+        n_target = len(declared_chains) if (declared_chains and len(declared_chains) < len(poly_chains)) else (len(poly_chains) - 1)
+        target_entries = poly_chains[:n_target]
+
+        # Enforce max_target_residues (720 aa default for RFD4 on 24GB GPUs): for large homomers
+        # such as TFR1 (2x672=1344 aa), keep the first protomer(s) that fit within budget.
+        keep_all = bool(payload.get("keep_all_chains", False))
+        max_chains_req = payload.get("max_target_chains")
+        selected_entries: list[tuple[int, gemmi.Chain, list[gemmi.Residue]]] = []
+        total_res = 0
+        for idx, (ch, rs) in enumerate(target_entries):
+            if max_chains_req is not None and len(selected_entries) >= max(1, int(max_chains_req)):
+                break
+            if not keep_all and selected_entries and (total_res + len(rs)) > max_target_residues:
+                break
+            selected_entries.append((idx, ch, rs))
+            total_res += len(rs)
+
+        out_st = gemmi.Structure()
+        out_model = out_st.add_model(gemmi.Model(1))
+        expected_span = (r1 - r0 + 1) if (r1 >= r0 and r0 >= 1) else 0
+        for idx, ch, rs in selected_entries:
+            src_cid = str(declared_chains[idx]["id"]) if idx < len(declared_chains) else ch.name
+            new_ch = out_model.add_chain(gemmi.Chain(src_cid))
+            use_uniprot = expected_span > 0 and len(rs) == expected_span
+            for i0, res in enumerate(rs):
+                rc = res.clone()
+                rc.seqid = gemmi.SeqId((r0 + i0) if use_uniprot else (i0 + 1), " ")
+                new_ch.add_residue(rc)
+
+        out_pdb.parent.mkdir(parents=True, exist_ok=True)
+        out_st.write_pdb(str(out_pdb))
+        return out_pdb
+
+    @staticmethod
+    def _map_hotspots_best_effort(hotspots: list[str], target_map: list[dict[str, Any]]) -> list[str]:
+        """Map declared hotspots onto RFD4 fragment selectors, tolerating 1-based fallback & dropped homomer chains."""
+        if not hotspots:
+            return []
+        try:
+            return map_hotspots_to_rfd4(hotspots, target_map)
+        except ValueError:
+            pass
+        by_src = {(str(r["source_chain"]), int(r["source_res_id"])): f"{r['rfd4_chain']}/{r['rfd4_res_id']}" for r in target_map}
+        by_rfd4 = {(str(r["rfd4_chain"]), int(r["source_res_id"])): f"{r['rfd4_chain']}/{r['rfd4_res_id']}" for r in target_map}
+        by_local = {(str(r["source_chain"]), int(r["rfd4_res_id"])): f"{r['rfd4_chain']}/{r['rfd4_res_id']}" for r in target_map}
+        mapped: list[str] = []
+        for item in hotspots:
+            m = re.match(r"^([A-Za-z]+)(-?\d+)$", str(item).strip())
+            if not m:
+                continue
+            key = (m[1], int(m[2]))
+            sel = by_src.get(key) or by_rfd4.get(key) or by_local.get(key)
+            if sel and sel not in mapped:
+                mapped.append(sel)
+        return mapped
+
+    def _stage_rfd4_denovo(
+        self,
+        job: dict[str, Any],
+        payload: dict[str, Any],
+        stage_dir: Path,
+        *,
+        env_meta_override: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        env_meta = dict(env_meta_override if env_meta_override is not None else self.envs["env_rfd4"])
+        target_id = str(job["target_id"])
+        t_row = self.store.query_all("SELECT * FROM targets WHERE target_id=?", (target_id,))[0]
+        mol_type = str(payload.get("molecule_type") or t_row["molecule_type"] or "VHH")
+        is_vhh = mol_type.upper() == "VHH"
+
+        raw_target_pdb = self._extract_target_pdb_for_denovo(
+            target_id,
+            t_row,
+            payload,
+            stage_dir / "source_target.pdb",
+            max_target_residues=int(payload.get("max_target_residues", 720)),
+        )
+        fragments, target_map = split_target_fragments(
+            raw_target_pdb,
+            stage_dir / "rfd4_target.pdb",
+            exclude_chains={"H"} if is_vhh else None,
+        )
+        raw_target_pdb.unlink(missing_ok=True)
+
+        mapped_hotspots = self._map_hotspots_best_effort(list(payload.get("hotspots") or []), target_map)
+        sel_target = [{"select": f"sel('{f['rfd4_chain']}/*/*/[N,CA,C,O]') and not has_nan_coord()"} for f in fragments]
+        seq_target = ",".join(f["rfd4_chain"] for f in fragments)
+        conditions: dict[str, Any] = {
+            "C_CRDGRP": {"1": sel_target},
+            "C_SEQ": {"true": [{"select": f"sel('{seq_target}')"}]},
+        }
+        if mapped_hotspots:
+            conditions["C_HOT"] = {"true": [{"select": f"sel('{','.join(mapped_hotspots)}')"}]}
+
+        shutil.copyfile(self.project_root / "src/science/generators/remote_runner.py", stage_dir / "generator_runner.py")
+        spec: dict[str, Any] = {
+            "adapter": "rfd4_proteina",
+            "source": env_meta.get("source", ""),
+            "source_commit": env_meta.get("source_commit", ""),
+            "weights": env_meta.get("weights", ""),
+            "seed": int(payload.get("seed", 42)),
+            "count": int(payload.get("count", 4)),
+            "batch_size": 1,
+            "num_workers": 0,
+            "recycle_strategy": str(payload.get("recycle_strategy", "thinking_medium")),
+            "rfd4_target_pdb": "rfd4_target.pdb",
+            "rfd4_target_map": target_map,
+            "hotspots": mapped_hotspots,
+        }
+
+        vhh_design: dict[str, Any] | None = None
+        binder_chain: str | None = None
+        design_positions: list[int] | None = None
+        framework_positions: list[int] = []
+
+        if is_vhh:
+            fw_req = str(payload.get("framework") or "h-NbBCII10.pdb")
+            fw_dir = self.project_root / "configs/frameworks/vhh"
+            fw_src = Path(fw_req)
+            if not fw_src.is_file():
+                fw_src = fw_dir / Path(fw_req).name
+            if not fw_src.is_file():
+                fw_src = fw_dir / "h-NbBCII10.pdb"
+            if not fw_src.is_file():
+                raise FileNotFoundError(f"VHH framework PDB not found: {fw_req}")
+            shutil.copy2(fw_src, stage_dir / fw_src.name)
+            fw_meta = resolve_vhh_framework_metadata(str(fw_src))
+            loops = list(payload.get("design_loops") or ["H1:7", "H2:6", "H3:12"])
+            contig, vhh_design = build_vhh_contig_and_layout(fragments, loops, fw_meta)
+            fw_ch = str(fw_meta["framework_chain"])
+            conditions["C_CRDGRP"]["2"] = [{"select": f"sel('{fw_ch}/*/*/[N,CA,C,O]') and not has_nan_coord()"}]
+            conditions["C_SEQ"]["true"] = [{"select": f"sel('{seq_target},{fw_ch}')"}]
+            binder_chain = fw_ch
+            design_positions = vhh_design.get("design_positions")
+            framework_positions = list(vhh_design.get("framework_positions") or [])
+            spec.update(
+                framework_pdb=fw_src.name,
+                design_loops=loops,
+                vhh_design=vhh_design,
+                binder_chain=binder_chain,
+                design_positions=design_positions,
+                framework_positions=framework_positions,
+            )
+        else:
+            len_min = int(t_row.get("len_min") or 40)
+            len_max = int(t_row.get("len_max") or 100)
+            req_len = int(payload.get("binder_length") or 60)
+            binder_len = max(len_min, min(len_max, req_len))
+            target_prefix = ",/0,".join(f"{f['rfd4_chain']}1-{f['length']}" for f in fragments)
+            contig = f"{target_prefix},/0,{binder_len}-{binder_len}"
+            spec.update(
+                binder_length=binder_len,
+                vhh_design=None,
+                binder_chain=None,
+                design_positions=None,
+                framework_positions=[],
+            )
+
+        spec["rfd4_contig"] = contig
+        spec["rfd4_conditions"] = conditions
+        (stage_dir / "generator_spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        py_bin = str(env_meta.get("python_bin") or "python3")
+        cmd = f"{shlex.quote(py_bin)} generator_runner.py generator_spec.json"
+        meta = {
+            "rfd4_target_map": target_map,
+            "target_rfd4_chains": [f["rfd4_chain"] for f in fragments],
+            "binder_chain": binder_chain,
+            "design_positions": design_positions,
+            "framework_positions": framework_positions,
+            "vhh_design": vhh_design,
+            "mapped_hotspots": mapped_hotspots,
+        }
+        return cmd, meta
+
     def _stage_proteinmpnn(
         self,
         job_id: str,
@@ -581,6 +834,8 @@ class ClusterComputeBackend:
 
         if kind == "RFD4_PARTIAL_GEN":
             cmd, stage_meta = self._stage_rfd4_partial(job_id, payload, stage_dir)
+        elif kind == "RFD4_DENOVO_GEN":
+            cmd, stage_meta = self._stage_rfd4_denovo(job, payload, stage_dir)
         elif kind == "PROTEINMPNN_DESIGN":
             cmd, stage_meta = self._stage_proteinmpnn(job_id, payload, stage_dir)
         elif kind in {"ESMFOLD2_SCORE", "STABILITY_5SEED"}:
@@ -699,37 +954,67 @@ class ClusterComputeBackend:
         kind = str(payload.get("kind") or "")
         meta = payload.get("stage_meta") or {}
 
-        if kind == "RFD4_PARTIAL_GEN":
+        if kind in {"RFD4_PARTIAL_GEN", "RFD4_DENOVO_GEN"}:
             vhh_design = meta.get("vhh_design")
-            binder_chain = str(meta["binder_chain"])
-            design_positions = [int(p) for p in meta["design_positions"]]
+            target_rfd4_chains = set(meta.get("target_rfd4_chains") or [])
+            if not target_rfd4_chains and meta.get("rfd4_target_map"):
+                target_rfd4_chains = {str(r["rfd4_chain"]) for r in meta["rfd4_target_map"]}
             handoff_dir = self.project_root / "runs/_flywheel/scratch" / f"handoff_{job_id}"
             handoff_dir.mkdir(parents=True, exist_ok=True)
             cifs = sorted((extract_dir / "output").glob("backbone_*.cif"))
             backbones = []
             for idx, cif_p in enumerate(cifs):
                 st = gemmi.read_structure(str(cif_p))
-                if vhh_design:
-                    b_ch = st[0].find_chain(vhh_design["framework_chain"])
-                    if b_ch is None:
+                if meta.get("binder_chain"):
+                    b_chain_name = str(meta["binder_chain"])
+                else:
+                    non_t = [
+                        ch.name
+                        for ch in st[0]
+                        if ch.name not in target_rfd4_chains
+                        and any(r.het_flag == "A" and r.find_atom("CA", "*") is not None for r in ch)
+                    ]
+                    if len(non_t) != 1:
                         continue
-                    res = [r for r in b_ch if r.het_flag == "A" and r.find_atom("CA", "*") is not None]
-                    bseq = "".join(gemmi.find_tabulated_residue(r.name).one_letter_code or "X" for r in res)
-                    fw_actual = "".join(bseq[p - 1] for p in vhh_design["framework_positions"] if p <= len(bseq))
+                    b_chain_name = non_t[0]
+                b_ch = st[0].find_chain(b_chain_name)
+                if b_ch is None:
+                    continue
+                res = [r for r in b_ch if r.het_flag == "A" and r.find_atom("CA", "*") is not None]
+                if not res:
+                    continue
+                bseq = "".join(gemmi.find_tabulated_residue(r.name).one_letter_code or "X" for r in res)
+
+                if vhh_design:
+                    fw_pos = vhh_design.get("framework_positions")
+                    des_pos = vhh_design.get("design_positions")
+                    if fw_pos is None or des_pos is None:
+                        cif_masks = extract_cif_sequence_masks(cif_p, b_chain_name)
+                        if cif_masks is None:
+                            continue
+                        des_pos, fw_pos = cif_masks
+                    fw_actual = "".join(bseq[p - 1] for p in fw_pos if p <= len(bseq))
                     if fw_actual != vhh_design["expected_framework_seq"]:
                         continue
+                    eff_design_pos = [int(p) for p in des_pos]
+                    eff_fw_pos = [int(p) for p in fw_pos]
+                else:
+                    raw_des = meta.get("design_positions")
+                    eff_design_pos = [int(p) for p in raw_des] if raw_des else list(range(1, len(res) + 1))
+                    eff_fw_pos = []
+
                 pdb_out = handoff_dir / f"rfd4_{job_id}_{idx:02d}.pdb"
                 st.write_pdb(str(pdb_out))
                 backbones.append({
                     "backbone_id": f"{job_id}-b{idx:02d}",
                     "pdb_path": str(pdb_out),
-                    "binder_chain": binder_chain,
-                    "design_positions": design_positions,
-                    "framework_positions": vhh_design["framework_positions"] if vhh_design else [],
+                    "binder_chain": b_chain_name,
+                    "design_positions": eff_design_pos,
+                    "framework_positions": eff_fw_pos,
                     "expected_framework_seq": vhh_design["expected_framework_seq"] if vhh_design else None,
                 })
             if not backbones:
-                raise RuntimeError(f"RFD4 partial job {job_id} produced 0 framework-valid backbones")
+                raise RuntimeError(f"RFD4 job {job_id} ({kind}) produced 0 framework-valid backbones")
             mpnn_job = {
                 "kind": "PROTEINMPNN_DESIGN",
                 "environment": "env_proteinmpnn",
@@ -903,7 +1188,7 @@ class DualEngineWorkGenerator:
         mode = str(arm["engine_mode"]).upper()
 
         if mode == "BREADTH_DE_NOVO":
-            return {
+            batch: dict[str, Any] = {
                 "kind": "RFD4_DENOVO_GEN",
                 "environment": "env_rfd4",
                 "requested_vram_gb": float(recipe.get("rfd4_vram_gb", 6.0)),
@@ -917,6 +1202,10 @@ class DualEngineWorkGenerator:
                 "seed": int(recipe.get("seed", 42)) + round_idx * 100,
                 "max_esmfold_candidates": int(recipe.get("max_esmfold_candidates", 9)),
             }
+            for opt_key in ("design_loops", "framework", "binder_length", "target_pdb", "recycle_strategy", "max_target_chains"):
+                if recipe.get(opt_key) is not None:
+                    batch[opt_key] = recipe[opt_key]
+            return batch
 
         if mode in {"BINDCRAFT2_DESIGN", "BINDCRAFT2"}:
             return {

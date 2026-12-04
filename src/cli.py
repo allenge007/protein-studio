@@ -40,7 +40,87 @@ from src.worker import DualEngineWorkGenerator, FlywheelRunner, RunnerConfig, ma
 from src.worker.engine_registry import compute_engine_scorecards
 
 
-def build_status_summary(project: Path, store: FlywheelStore, mem: MemoryStore) -> dict[str, Any]:
+def _probe_compact_cluster_status(project: Path) -> dict[str, Any]:
+    """Fast, read-only, non-blocking compute-hub summary for CLI & Pi `research_status`."""
+    try:
+        from src.compute.hub_client import ComputeHubClient
+
+        local_cfg = load_local_settings(project)
+        client = ComputeHubClient(
+            base_url=local_cfg["compute_hub_url"],
+            token_file=local_cfg.get("compute_hub_token_file") or None,
+            timeout=2.5,
+        )
+        if not client.is_reachable():
+            return {"hub_reachable": False, "total_gpus": 0, "free_eligible_gpus": 0, "ready_envs": [], "pools": []}
+
+        gpus: list[dict[str, Any]] = []
+        try:
+            gpus = client.list_gpus(refresh=False)
+        except Exception:
+            gpus = []
+        if not gpus:
+            try:
+                gpus = client.list_gpus(provider_id="rtai", refresh=False)
+            except Exception:
+                gpus = []
+
+        real_gpus = [g for g in gpus if isinstance(g, dict) and float(g.get("total_vram_gb") or 0.0) > 0.0]
+        free_elig = 0
+        for g in real_gpus:
+            if g.get("eligible") is False or g.get("disk_hold"):
+                continue
+            status = str(g.get("status") or "").upper()
+            avail = float(g.get("available_vram_gb") or g.get("free_vram_gb") or 0.0)
+            if status in {"FREE", "PARTIAL"} and avail >= 17.0:
+                free_elig += 1
+
+        pools_out: list[dict[str, Any]] = []
+        try:
+            raw_pools = client.list_pools()
+            pool_list = raw_pools if isinstance(raw_pools, list) else list(raw_pools.get("pools") or [])
+            for p in pool_list:
+                if isinstance(p, dict):
+                    pools_out.append({
+                        "provider_id": p.get("provider_id"),
+                        "pool_kind": p.get("pool_kind"),
+                        "mode": p.get("mode"),
+                        "connected": bool(p.get("connected")),
+                    })
+        except Exception:
+            pools_out = []
+
+        ready_envs: list[str] = []
+        try:
+            envs_doc = client.list_envs()
+            ready_envs = sorted(
+                {
+                    str(h.get("env_id"))
+                    for h in (envs_doc.get("health") or [])
+                    if isinstance(h, dict) and str(h.get("status") or "").upper() == "READY" and h.get("env_id")
+                }
+            )
+        except Exception:
+            ready_envs = []
+
+        return {
+            "hub_reachable": True,
+            "total_gpus": len(real_gpus),
+            "free_eligible_gpus": free_elig,
+            "ready_envs": ready_envs,
+            "pools": pools_out,
+        }
+    except Exception:
+        return {"hub_reachable": False, "total_gpus": 0, "free_eligible_gpus": 0, "ready_envs": [], "pools": []}
+
+
+def build_status_summary(
+    project: Path,
+    store: FlywheelStore,
+    mem: MemoryStore,
+    *,
+    include_cluster: bool = True,
+) -> dict[str, Any]:
     targets = store.query_all(
         """
         SELECT t.target_id, t.molecule_type, t.calibrated_vram_gb, t.ctrl_ipsae_min,
@@ -67,7 +147,7 @@ def build_status_summary(project: Path, store: FlywheelStore, mem: MemoryStore) 
         "succeeded_jobs": store.query_all("SELECT COUNT(*) AS n FROM gpu_jobs WHERE status='SUCCEEDED'")[0]["n"],
         "failed_jobs": store.query_all("SELECT COUNT(*) AS n FROM gpu_jobs WHERE status='FAILED'")[0]["n"],
     }
-    return {
+    res: dict[str, Any] = {
         "project": str(project),
         "counts": counts,
         "disk_hold": store.get_flag("disk_hold", {"active": False}),
@@ -76,6 +156,9 @@ def build_status_summary(project: Path, store: FlywheelStore, mem: MemoryStore) 
         "strategy_policy": load_strategy_policy(store),
         "offline_rsi_triggers": evaluate_offline_rsi_triggers(store),
     }
+    if include_cluster:
+        res["cluster"] = _probe_compact_cluster_status(project)
+    return res
 
 
 def main(argv: list[str] | None = None) -> None:

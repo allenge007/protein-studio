@@ -22,6 +22,7 @@ HUB_TO_FLYWHEEL_ENV: dict[str, str] = {v: k for k, v in FLYWHEEL_TO_HUB_ENV.item
 
 _KIND_TO_HUB_ENV: dict[str, str] = {
     "RFD4_PARTIAL_GEN": "protein.rfd4.v1",
+    "RFD4_DENOVO_GEN": "protein.rfd4.v1",
     "PROTEINMPNN_DESIGN": "protein.mpnn.v1",
     "ESMFOLD2_SCORE": "protein.esmfold2.v1",
     "STABILITY_5SEED": "protein.esmfold2.v1",
@@ -283,6 +284,8 @@ class ComputeHubProvider:
         try:
             if kind == "RFD4_PARTIAL_GEN":
                 _, stage_meta = self._helper._stage_rfd4_partial(job_id, payload, stage_dir, env_meta_override=env_meta)
+            elif kind == "RFD4_DENOVO_GEN":
+                _, stage_meta = self._helper._stage_rfd4_denovo(job, payload, stage_dir, env_meta_override=env_meta)
             elif kind == "PROTEINMPNN_DESIGN":
                 _, stage_meta = self._helper._stage_proteinmpnn(job_id, payload, stage_dir, env_meta_override=env_meta)
             elif kind in {"ESMFOLD2_SCORE", "STABILITY_5SEED"}:

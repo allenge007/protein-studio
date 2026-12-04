@@ -48,7 +48,7 @@ MAX_ACTIVE_ARMS = 14
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "research_status",
-        "description": "Return compact 7-target research progress, MAP-Elites summary, active arms, GPU queue, disk quota, Horon memory stats, and offline RSI trigger status.",
+        "description": "Return compact 7-target research progress, MAP-Elites summary, active arms, GPU queue, live cluster GPU/pool/READY-env summary, disk quota, Horon memory stats, and offline RSI trigger status.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {

@@ -98,6 +98,24 @@ def test_l3a_vram_calibration_convergence_and_horon_ace_feedback(tmp_path: Path)
     vram_changes = calibrate_vram_budgets(store)
     assert len(vram_changes) == 1 and vram_changes[0]["after_gb"] == 17.0
 
+    # Target proven on 24 GB GPU (23.24 GB peak) must be capped at 22.5 GB, never overshooting 24 GB
+    store.upsert_target("TFR1", molecule_type="VHH", len_min=100, len_max=150, construct_sha256="x2", shared_dir=str(tmp_path), ctrl_ipsae_min=0.15, calibrated_vram_gb=20.0)
+    store.create_arm("TFR1-arm", target_id="TFR1", epitope_id="E1", engine_mode="PARTIAL_DIFFUSION", recipe={})
+    for idx in range(3):
+        cid = f"TFR1-c{idx}"
+        store.record_candidate(cid, target_id="TFR1", arm_id="TFR1-arm", parent_backbone_id=cid, sequence="A" * 115, t0_pass=True)
+        store.record_prediction(f"pt{idx}", candidate_id=cid, protocol_digest="proto", seed=42, tier="T2", ipsae_min=0.40, peak_vram_mb=23800.0, inference_sec=40.0)
+    # Genuinely >24 GB target (27.34 GB peak on 80 GB card) stays uncapped -> 29.0 GB
+    store.upsert_target("MEGA", molecule_type="VHH", len_min=100, len_max=150, construct_sha256="x3", shared_dir=str(tmp_path), ctrl_ipsae_min=0.20, calibrated_vram_gb=25.0)
+    store.create_arm("MEGA-arm", target_id="MEGA", epitope_id="E1", engine_mode="PARTIAL_DIFFUSION", recipe={})
+    for idx in range(3):
+        cid = f"MEGA-c{idx}"
+        store.record_candidate(cid, target_id="MEGA", arm_id="MEGA-arm", parent_backbone_id=cid, sequence="A" * 115, t0_pass=True)
+        store.record_prediction(f"pm{idx}", candidate_id=cid, protocol_digest="proto", seed=42, tier="T2", ipsae_min=0.40, peak_vram_mb=28000.0, inference_sec=50.0)
+    vram_changes2 = {c["target_id"]: c["after_gb"] for c in calibrate_vram_budgets(store)}
+    assert vram_changes2["TFR1"] == 22.5
+    assert vram_changes2["MEGA"] == 29.0
+
     # Two rounds with delta <= 0.008 -> arm converges & feeds Horon recipe fail counter
     store.update_arm("TL1A-partial-v8", round_idx=1, best_floor_score=0.600)
     assert detect_and_retire_converged_arms(store, memory_store=mem) == []

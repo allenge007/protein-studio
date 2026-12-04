@@ -7,6 +7,7 @@ import json
 import mimetypes
 from pathlib import Path
 import threading
+import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -129,7 +130,7 @@ def _storage_tiers(project_root: Path) -> dict[str, Any]:
 
 
 def build_overview_payload(project_root: Path, store: FlywheelStore, mem: MemoryStore) -> dict[str, Any]:
-    summary = build_status_summary(project_root, store, mem)
+    summary = build_status_summary(project_root, store, mem, include_cluster=False)
     tiers = _storage_tiers(project_root)
     cif_counts = {
         r["target_id"]: {"with_cif": int(r["with_cif"]), "with_pae": int(r["with_pae"]), "l0_count": int(r["l0_count"])}
@@ -303,31 +304,85 @@ def build_memory_overview(project_root: Path, mem: MemoryStore) -> dict[str, Any
     }
 
 
-def build_cluster_snapshot(project_root: Path) -> dict[str, Any]:
+_CLUSTER_CACHE_LOCK = threading.Lock()
+_CLUSTER_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_CLUSTER_CACHE_TTL_SEC = 10.0
+_CLUSTER_STALE_FALLBACK_SEC = 120.0
+
+
+def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -> dict[str, Any]:
     """Read-only fast snapshot of Compute-Hub / cached cluster GPUs (never executes SSH)."""
-    gpus: list[dict[str, Any]] = []
-    pools: list[dict[str, Any]] = []
-    source = "offline"
-    hub_reachable = False
     local_cfg = load_local_settings(project_root)
     hub_url = local_cfg["compute_hub_url"]
     hub_token_file = local_cfg.get("compute_hub_token_file") or None
+    cache_key = (str(Path(project_root).resolve()), str(hub_url))
+    now_mono = time.monotonic()
 
-    # 1. Try local compute-hub with short read-only timeout
+    with _CLUSTER_CACHE_LOCK:
+        cached_entry = _CLUSTER_CACHE.get(cache_key)
+        if (
+            not force_refresh
+            and cached_entry is not None
+            and (now_mono - float(cached_entry["ts"])) < _CLUSTER_CACHE_TTL_SEC
+        ):
+            return dict(cached_entry["payload"])
+
+    gpus: list[dict[str, Any]] = []
+    pools: list[dict[str, Any]] = []
+    ready_envs: list[str] = []
+    source = "offline"
+    hub_reachable = False
+
+    # 1. Try local compute-hub using non-blocking cached telemetry (refresh=False) and resilient timeout
     try:
         from src.compute.hub_client import ComputeHubClient
 
-        client = ComputeHubClient(base_url=hub_url, token_file=hub_token_file, timeout=1.5)
+        client = ComputeHubClient(base_url=hub_url, token_file=hub_token_file, timeout=6.0)
         if client.is_reachable():
             hub_reachable = True
             source = "compute_hub"
-            gpus = client.list_gpus()
-            raw_pools = client.list_pools()
-            pools = raw_pools if isinstance(raw_pools, list) else list(raw_pools.get("pools") or [])
+            try:
+                gpus = client.list_gpus(refresh=False)
+            except Exception:
+                gpus = []
+            if not gpus:
+                try:
+                    gpus = client.list_gpus(provider_id="rtai", refresh=False)
+                except Exception:
+                    gpus = []
+            try:
+                raw_pools = client.list_pools()
+                pools = raw_pools if isinstance(raw_pools, list) else list(raw_pools.get("pools") or [])
+            except Exception:
+                pools = []
+            try:
+                envs_doc = client.list_envs()
+                ready_envs = sorted(
+                    {
+                        str(h.get("env_id"))
+                        for h in (envs_doc.get("health") or [])
+                        if isinstance(h, dict) and str(h.get("status") or "").upper() == "READY" and h.get("env_id")
+                    }
+                )
+            except Exception:
+                ready_envs = []
     except Exception:
         pass
 
-    # 2. Fallback to cached cluster_state.json if compute-hub is offline
+    # 2. If compute-hub briefly returned empty (e.g. elastic pool transition), reuse recent non-empty snapshot
+    if not gpus and cached_entry is not None:
+        prev_payload = cached_entry["payload"]
+        if prev_payload.get("gpus") and (now_mono - float(cached_entry["ts"])) < _CLUSTER_STALE_FALLBACK_SEC:
+            merged = dict(prev_payload)
+            merged["hub_reachable"] = hub_reachable
+            merged["source"] = "compute_hub_cached" if hub_reachable else "cached_snapshot"
+            if pools:
+                merged["pools"] = pools
+            if ready_envs:
+                merged["ready_envs"] = ready_envs
+            return merged
+
+    # 3. Fallback to on-disk cluster_state.json if compute-hub is offline
     if not gpus:
         for cand_path in (
             project_root / "runs/_flywheel/cluster_state.json",
@@ -344,13 +399,18 @@ def build_cluster_snapshot(project_root: Path) -> dict[str, Any]:
                 except Exception:
                     pass
 
-    return {
+    payload = {
         "source": source,
         "hub_url": hub_url,
         "hub_reachable": hub_reachable,
         "gpus": gpus,
         "pools": pools,
+        "ready_envs": ready_envs,
     }
+    if gpus or hub_reachable:
+        with _CLUSTER_CACHE_LOCK:
+            _CLUSTER_CACHE[cache_key] = {"ts": now_mono, "payload": dict(payload)}
+    return payload
 
 
 def _resolve_under_runs(project_root: Path, raw_path: str | None) -> Path | None:

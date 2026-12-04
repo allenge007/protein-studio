@@ -60,6 +60,8 @@ def test_mcp_stdio_protocol_all_10_tools_and_horon_guard(tmp_path: Path):
     status_payload = json.loads(resps[3]["result"]["content"][0]["text"])
     assert status_payload["counts"]["candidates"] == 1
     assert status_payload["memory"]["active_guards"] == 3
+    assert isinstance(status_payload.get("cluster"), dict)
+    assert {"hub_reachable", "total_gpus", "free_eligible_gpus", "ready_envs", "pools"} <= set(status_payload["cluster"])
 
     elites_payload = json.loads(resps[4]["result"]["content"][0]["text"])
     assert elites_payload["elites"][0]["candidate_id"] == "EGFR-seed-01"

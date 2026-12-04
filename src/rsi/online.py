@@ -89,8 +89,14 @@ def calibrate_vram_budgets(
     *,
     min_samples: int = 3,
     margin_gb: float = 1.5,
+    max_24g_card_cap_gb: float = 22.5,
 ) -> list[dict[str, Any]]:
-    """Update per-target requested VRAM from empirical observed peak GPU usage (ceil to 0.5 GB)."""
+    """Update per-target requested VRAM from empirical observed peak GPU usage (ceil to 0.5 GB).
+
+    Targets empirically proven to execute within a 24 GB GPU (max_peak_gb <= 23.5 GB) are
+    capped at ``max_24g_card_cap_gb`` (default 22.5 GB) so headroom rounding never locks them
+    out of 24 GB fleet GPUs onto slow/elastic high-VRAM queues.
+    """
     changes = []
     targets = store.query_all("SELECT target_id, calibrated_vram_gb FROM targets")
     for t in targets:
@@ -109,6 +115,8 @@ def calibrate_vram_budgets(
             continue
         max_peak_gb = max(float(r["peak_vram_mb"]) for r in rows) / 1024.0
         calibrated = math.ceil((max_peak_gb + margin_gb) * 2.0) / 2.0
+        if max_peak_gb <= 23.5:
+            calibrated = min(calibrated, float(max_24g_card_cap_gb))
         old = float(t["calibrated_vram_gb"] or 0.0)
         if abs(calibrated - old) >= 0.5:
             with store.transaction() as db:
