@@ -192,6 +192,8 @@ def test_rsi_zero_cooldown_novelty_gate_and_efficiency_feedback(tmp_path: Path):
         store.update_arm(aid, status="CONVERGED", round_idx=2, best_floor_score=0.70, best_single_score=0.71)
     store.create_arm("IL7RA-init", target_id="IL7RA", epitope_id="E1", engine_mode="PARTIAL_DIFFUSION", recipe={"max_rounds": 2})
     store.update_arm("IL7RA-init", status="CONVERGED", round_idx=2, best_floor_score=0.79, best_single_score=0.88)
+    store.record_candidate("IL7RA-c1", target_id="IL7RA", arm_id="IL7RA-init", parent_backbone_id="bb", sequence="A" * 60, t0_pass=True)
+    store.record_prediction("IL7RA-p1", candidate_id="IL7RA-c1", protocol_digest="proto", seed=42, tier="T2", ipsae_min=0.88, inference_sec=45.0)
 
     # Record a bloated recent Director turn (850k tokens, 10 tool calls)
     store.start_director_run("dir-bloat", trigger_reason="TEST")

@@ -561,9 +561,10 @@ def build_delta_brief(
     # Pre-bundled engine scorecard summary so Pi avoids extra discovery calls
     eng_cards = compute_engine_scorecards(store)
     eng_line = " | ".join(
-        f"{c['mode']}: arms={c['arms']} cands={c['candidates']} strong={c['strong_hits']} max={c['max_ipsae']}"
+        f"{c['mode']}: arms={c.get('active_arms', 0)}/{c.get('total_arms', 0)} cands={c.get('candidates', 0)} "
+        f"strong={c.get('strong_hits', 0)} max={c.get('max_ipsae', 0.0)}"
         for c in eng_cards
-        if int(c.get("arms") or 0) > 0 or int(c.get("candidates") or 0) > 0
+        if int(c.get("total_arms") or 0) > 0 or int(c.get("candidates") or 0) > 0
     ) or "暂无引擎成绩单"
 
     agenda_lines = [
