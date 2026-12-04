@@ -45,6 +45,21 @@ function MiniSparkline({ values, accent }: { values: number[]; accent?: string }
   );
 }
 
+function parseRsiAlert(raw: string): {
+  label: string;
+  body: string;
+  tone: "amber" | "blue" | "red" | "neutral";
+} {
+  const m = raw.match(/^\[([^\]]+)\]\s*(.*)$/);
+  const label = m ? m[1].trim() : "RSI 反馈";
+  const body = m ? m[2].trim() : raw;
+  let tone: "amber" | "blue" | "red" | "neutral" = "amber";
+  if (label.includes("高边际ROI") || label.includes("欠探索")) tone = "blue";
+  else if (label.includes("Token")) tone = "red";
+  else if (label.includes("健康")) tone = "neutral";
+  return { label, body, tone };
+}
+
 export function RsiComputeView({
   epoch,
   onOpenWiki,
@@ -281,28 +296,29 @@ export function RsiComputeView({
               </span>
             </div>
             {dirGate.rsi_alerts && dirGate.rsi_alerts.length > 0 && (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 4,
-                  padding: "8px 12px",
-                  marginBottom: dirRuns.length ? 12 : 0,
-                  borderRadius: 8,
-                  background: "var(--surface-soft, rgba(245, 158, 11, 0.08))",
-                  border: "1px solid var(--line)",
-                  fontSize: 12,
-                  lineHeight: 1.45,
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: 11, color: "var(--muted)", letterSpacing: "0.02em" }}>
-                  RSI 探索效率与防冗余实时自省反馈（已自动注入 Director 简报 & Horon 传感器）
+              <div className="director-rsi-box" style={{ marginBottom: dirRuns.length ? 14 : 0 }}>
+                <div className="director-rsi-head">
+                  <span className="director-rsi-title">
+                    <Sparkles size={13} />
+                    <span>RSI 探索效率与防冗余自省</span>
+                  </span>
+                  <span className="director-rsi-meta">
+                    已同步注入 Director 简报 · Horon 传感器
+                  </span>
                 </div>
-                {dirGate.rsi_alerts.slice(0, 3).map((al, i) => (
-                  <div key={i} style={{ color: "var(--ink)" }}>
-                    {al}
-                  </div>
-                ))}
+                <div className="director-rsi-list">
+                  {dirGate.rsi_alerts.slice(0, 4).map((al, i) => {
+                    const parsed = parseRsiAlert(al);
+                    return (
+                      <div key={i} className="director-rsi-item">
+                        <div className="director-rsi-badge">
+                          <Tag color={parsed.tone}>{parsed.label}</Tag>
+                        </div>
+                        <div className="director-rsi-body">{parsed.body}</div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </>
