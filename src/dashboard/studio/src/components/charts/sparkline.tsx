@@ -8,7 +8,6 @@
 
 import { motion, useReducedMotion, useTransform } from "motion/react";
 import { type ComponentProps, useId, useState } from "react";
-import { NumberTicker } from "@/components/motion/number-ticker";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
 import { useHoverCapable } from "@/lib/hooks/use-hover-capable";
 import { useMessages } from "@/lib/i18n";
@@ -188,6 +187,18 @@ export function Sparkline({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+          {width > 0 && inspecting && dotValue !== null && dotValue !== undefined ? (
+            <line
+              x1={x(dotIndex)}
+              x2={x(dotIndex)}
+              y1={0}
+              y2={height}
+              stroke="currentColor"
+              strokeOpacity={0.22}
+              strokeWidth={1}
+              strokeDasharray="2 2"
+            />
+          ) : null}
           {width > 0 && dotValue !== null && dotValue !== undefined ? (
             <motion.circle
               r={inspecting ? 3.5 : 2.5}
@@ -198,7 +209,7 @@ export function Sparkline({
               strokeWidth={inspecting ? 2 : 0}
               initial={false}
               animate={{ x: x(dotIndex), y: y(dotValue) }}
-              transition={reduce || touching ? { duration: 0 } : SPRING_LAYOUT}
+              transition={reduce || touching || inspecting ? { duration: 0 } : SPRING_LAYOUT}
             />
           ) : null}
         </svg>
@@ -231,37 +242,28 @@ export function Sparkline({
         <span
           id={tooltipId}
           aria-hidden={!inspecting}
-          className="shrink-0 text-right text-xs leading-tight tabular-nums"
+          style={{ width: 88, minWidth: 88 }}
+          className="shrink-0 overflow-hidden text-right text-xs leading-tight tabular-nums"
         >
-          <span className="block font-mono">
-            {dotValue !== null && dotValue !== undefined ? (
-              <NumberTicker
-                value={dotValue}
-                format={() => formatValue(dotValue)}
-                startOnView={false}
-                duration={0.2}
-                stagger={0}
-                className="whitespace-pre"
-              />
-            ) : (
-              xy("noData")
-            )}
+          <span className="block truncate font-mono">
+            {dotValue !== null && dotValue !== undefined ? formatValue(dotValue) : xy("noData")}
           </span>
           <motion.span
-            className="block text-[10px] text-muted-foreground"
+            className="block truncate text-[10px] text-muted-foreground"
             initial={false}
             animate={{ opacity: inspecting ? 1 : 0 }}
-            transition={{ duration: 0.12, ease: EASE_OUT }}
+            transition={{ duration: 0.1, ease: EASE_OUT }}
           >
-            {inspecting ? name(active as number) : " "}
+            {inspecting ? name(active as number) : "\u00a0"}
           </motion.span>
         </span>
       ) : null}
       {showDelta && delta !== null ? (
         <span
           aria-hidden="true"
+          style={{ minWidth: 58 }}
           className={cn(
-            "shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
+            "shrink-0 rounded-md px-1.5 py-0.5 text-center font-mono text-[11px] tabular-nums",
             tone === "good" && "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
             tone === "bad" && "bg-rose-500/10 text-rose-600 dark:text-rose-400",
             tone === "flat" && "bg-muted text-muted-foreground",

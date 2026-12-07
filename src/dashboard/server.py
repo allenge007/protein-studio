@@ -3,9 +3,12 @@ from __future__ import annotations
 
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
+import hmac
 import json
 import mimetypes
 from pathlib import Path
+import secrets
 import threading
 import time
 from typing import Any
@@ -18,6 +21,14 @@ from src.core import (
     load_local_settings,
     public_local_settings,
     save_local_settings,
+)
+from src.dashboard.read_models import (
+    build_active_jobs_by_stage,
+    build_changes_payload,
+    build_progress_payload,
+    build_sequence_detail,
+    build_sequences_payload,
+    build_telemetry_windowed,
 )
 from src.memory import MemoryStore, load_jev_config, recall_sag2
 from src.rsi import (
@@ -68,33 +79,43 @@ a{color:#2563eb;text-decoration:none}
 <h2>最近 RSI 事件</h2><table id="rsi"></table>
 <script>
 const fmt=(v,d=4)=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(d):'—';
+function el(tag,text,cls){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined&&text!==null)n.textContent=String(text);return n;}
+function buildTable(tableId,headers,rows){
+  const t=document.getElementById(tableId);t.replaceChildren();
+  const hr=document.createElement('tr');headers.forEach(h=>hr.appendChild(el('th',h)));t.appendChild(hr);
+  if(!rows.length){const tr=document.createElement('tr');const td=el('td','暂无数据','muted');td.colSpan=headers.length;tr.appendChild(td);t.appendChild(tr);return;}
+  rows.forEach(cells=>{const tr=document.createElement('tr');cells.forEach(c=>{const td=document.createElement('td');if(c instanceof Node)td.appendChild(c);else td.textContent=String(c??'—');tr.appendChild(td);});t.appendChild(tr);});
+}
 async function refresh(){
   const [ov,arms,mem,rsi]=await Promise.all([
     fetch('/api/flywheel/overview').then(r=>r.json()),
     fetch('/api/flywheel/arms').then(r=>r.json()),
     fetch('/api/memory/overview').then(r=>r.json()),
-    fetch('/api/flywheel/telemetry').then(r=>r.json())
+    fetch('/api/flywheel/telemetry?window=24h').then(r=>r.json())
   ]);
   const c=ov.counts, mc=mem.counts;
-  document.getElementById('cards').innerHTML=`
-    <div class="card"><div class="muted">种子/候选 · L0保留</div><div class="num">${c.candidates} / ${c.l0_keep}</div></div>
-    <div class="card"><div class="muted">官方预测 · GPU队列</div><div class="num">${c.predictions} · ${c.queued_jobs}Q/${c.running_jobs}R</div></div>
-    <div class="card"><div class="muted">Horon 概念 · 活跃守卫</div><div class="num">${mc.active}c · ${mc.active_guards}g (${mc.total_blocks}拦截)</div></div>
-    <div class="card"><div class="muted">存储占用 · 熔断</div><div class="num">${ov.storage_mb} MB · ${ov.disk_hold.active?'HOLD':'OK'}</div></div>`;
-  document.getElementById('targets').innerHTML='<tr><th>靶点</th><th>类型</th><th>候选</th><th>校准VRAM</th><th>天然对照</th><th>最佳单seed</th><th>最佳Floor</th><th>对照倍数</th></tr>'+
-    ov.targets.map(t=>`<tr><td><b>${t.target_id}</b></td><td>${t.molecule_type}</td><td>${t.candidates}</td><td>${t.calibrated_vram_gb??'—'}G</td><td>${fmt(t.ctrl_ipsae_min)}</td><td>${fmt(t.best_single)}</td><td><b>${fmt(t.best_floor)}</b></td><td>${t.ctrl_ratio?t.ctrl_ratio+'x':'—'}</td></tr>`).join('');
-  document.getElementById('arms').innerHTML='<tr><th>Arm ID</th><th>靶点</th><th>引擎</th><th>状态</th><th>轮次</th><th>Floor</th><th>GPU·h</th><th>UCB</th></tr>'+
-    arms.arms.map(a=>`<tr><td>${a.arm_id}</td><td>${a.target_id}</td><td><span class="pill">${a.engine_mode}</span></td><td>${a.status}</td><td>${a.round_idx}</td><td>${fmt(a.best_floor_score)}</td><td>${fmt(a.gpu_hours_spent,2)}</td><td>${fmt(a.priority_ucb,2)}</td></tr>`).join('');
-  document.getElementById('mem').innerHTML='<tr><th>概念名</th><th>角色/类型</th><th>触发书腰 (when_to_read)</th><th>命中/增益/拦截</th></tr>'+
-    mem.concepts.map(x=>`<tr><td><b>${x.name}</b></td><td><span class="pill">${x.role}/${x.kind}</span></td><td>${x.when_to_read}</td><td>${x.hit_count} / ${x.help_count} / ${x.block_count}</td></tr>`).join('');
-  document.getElementById('rsi').innerHTML='<tr><th>层</th><th>靶点</th><th>指标</th><th>状态</th><th>时间</th></tr>'+
-    (rsi.events.length?rsi.events.map(e=>`<tr><td>${e.layer}</td><td>${e.target_id??'—'}</td><td>${e.trigger_metric}</td><td>${e.verification_status}</td><td>${e.created_at}</td></tr>`).join(''):'<tr><td colspan="5" class="muted">尚无 RSI 事件</td></tr>');
+  const cards=document.getElementById('cards');cards.replaceChildren();
+  [
+    ['唯一序列 / 候选 · L0',`${c.unique_sequences??c.candidates} / ${c.candidates} · ${c.l0_keep} L0`],
+    ['官方预测 · GPU队列',`${c.predictions} · ${c.running_jobs}R/${c.queued_jobs}Q`],
+    ['Horon 概念 · 活跃守卫',`${mc.active}/${mc.total}c · ${mc.active_guards}g (${mc.total_blocks}拦截)`],
+    ['存储占用 · 熔断',`${ov.storage_mb} MB · ${ov.disk_hold.active?'HOLD':'OK'}`]
+  ].forEach(([lbl,val])=>{const d=el('div',null,'card');d.appendChild(el('div',lbl,'muted'));d.appendChild(el('div',val,'num'));cards.appendChild(d);});
+  buildTable('targets',['靶点','类型','唯一/候选','校准VRAM','天然对照','最佳单seed','最佳5s Floor','对照倍数'],
+    ov.targets.map(t=>[el('b',t.target_id),t.molecule_type,`${t.unique_sequences??t.candidates}/${t.candidates}`,`${t.calibrated_vram_gb??'—'}G`,fmt(t.ctrl_ipsae_min),fmt(t.best_single),el('b',fmt(t.best_floor)),t.ctrl_ratio?t.ctrl_ratio+'x':'—']));
+  buildTable('arms',['Arm ID','靶点','引擎','状态','轮次','Floor','GPU·h','UCB'],
+    arms.arms.map(a=>[a.arm_id,a.target_id,el('span',a.engine_mode,'pill'),a.status,a.round_idx,fmt(a.best_floor_score),fmt(a.gpu_hours_spent,2),fmt(a.priority_ucb,2)]));
+  buildTable('mem',['概念名','角色/类型','触发书腰 (when_to_read)','命中/增益/拦截'],
+    mem.concepts.map(x=>[el('b',x.name),el('span',`${x.role}/${x.kind}`,'pill'),x.when_to_read,`${x.hit_count} / ${x.help_count} / ${x.block_count}`]));
+  buildTable('rsi',['层','靶点','指标','状态','时间'],
+    rsi.events.map(e=>[e.layer,e.target_id??'—',e.trigger_metric,e.verification_status,e.created_at]));
 }
 async function doRecall(offline){
   const q=document.getElementById('q').value.trim()||'TFR1 OOM';
   const r=await fetch('/api/memory/recall?q='+encodeURIComponent(q)+'&offline='+(offline?'1':'0')).then(x=>x.json());
-  document.getElementById('recall_out').innerHTML=`引擎：<b>${r.engine}</b>${r.model?' ('+r.model+')':''} · 跳数：${r.hops} · 命中 ${r.hits.length} 条`+(r.fallback_reason?` · 回退原因：${r.fallback_reason}`:'')+
-    '<br>'+r.hits.map(h=>`[${h.score} H${h.hop}] <b>${h.name}</b>: ${h.when_to_read}`).join('<br>');
+  const out=document.getElementById('recall_out');out.replaceChildren();
+  out.appendChild(el('div',`引擎：${r.engine}${r.model?' ('+r.model+')':''} · 跳数：${r.hops} · 命中 ${r.hits.length} 条${r.fallback_reason?' · 回退原因：'+r.fallback_reason:''}`));
+  r.hits.forEach(h=>{const line=document.createElement('div');line.appendChild(el('b',`[${h.score} H${h.hop}] ${h.name}: `));line.appendChild(document.createTextNode(String(h.when_to_read||'')));out.appendChild(line);});
 }
 refresh(); setInterval(refresh, 15000);
 </script></body></html>"""
@@ -165,25 +186,42 @@ def build_overview_payload(project_root: Path, store: FlywheelStore, mem: Memory
             payload = {}
         j["kind"] = payload.get("kind") or "GPU_JOB"
         j["environment"] = payload.get("environment") or ""
+    active_jobs_by_stage = build_active_jobs_by_stage(store)
     return {
         **summary,
+        "workspace_name": project_root.name,
         "targets": enriched_targets,
         "storage_mb": tiers["total_root_mb"],
         "storage_tiers": tiers,
+        "active_jobs_by_stage": active_jobs_by_stage,
         "recent_jobs": recent_jobs,
     }
 
 
-def build_candidates_payload(store: FlywheelStore, target_id: str | None, limit: int = 100) -> list[dict[str, Any]]:
-    where = "WHERE c.target_id = ?" if target_id else ""
-    params: tuple[Any, ...] = (target_id, limit) if target_id else (limit,)
+def build_candidates_payload(
+    store: FlywheelStore,
+    target_id: str | None,
+    limit: int = 100,
+    *,
+    include_rejected: bool = False,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params_list: list[Any] = []
+    if target_id:
+        clauses.append("c.target_id = ?")
+        params_list.append(target_id)
+    if not include_rejected:
+        clauses.append("c.t0_pass = 1")
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params_list.append(limit)
     rows = store.query_all(
         f"""
         SELECT c.candidate_id, c.target_id, c.arm_id, c.parent_cid, c.parent_backbone_id,
-               c.cluster_id, c.sequence, LENGTH(c.sequence) AS seq_len,
+               c.cluster_id, c.seq_sha256, c.sequence, LENGTH(c.sequence) AS seq_len,
                c.generation_round, c.t0_pass, c.rejection_reasons, c.diagnostic_sig,
                c.retention_tier, c.cif_relpath, c.pae_u8_relpath, c.created_at,
-               COUNT(p.prediction_id) AS n_seeds,
+               COUNT(DISTINCT CASE WHEN p.seed IN (42,43,44,45,46) THEN p.seed END) AS n_official_seeds,
+               COUNT(DISTINCT p.seed) AS n_seeds,
                ROUND(MIN(p.ipsae_min), 4) AS ipsae_worst,
                ROUND(AVG(p.ipsae_min), 4) AS ipsae_mean,
                ROUND(MAX(p.ipsae_min), 4) AS ipsae_best,
@@ -194,10 +232,19 @@ def build_candidates_payload(store: FlywheelStore, target_id: str | None, limit:
         LEFT JOIN predictions p ON p.candidate_id = c.candidate_id AND p.ipsae_min IS NOT NULL
         {where}
         GROUP BY c.candidate_id
-        ORDER BY COALESCE(MIN(p.ipsae_min), -1) DESC, COALESCE(MAX(p.ipsae_min), -1) DESC, c.candidate_id ASC
+        ORDER BY
+            CASE
+                WHEN COUNT(DISTINCT CASE WHEN p.seed IN (42,43,44,45,46) THEN p.seed END) >= 5 THEN 0
+                WHEN COUNT(DISTINCT p.seed) >= 2 THEN 1
+                WHEN COUNT(DISTINCT p.seed) = 1 THEN 2
+                ELSE 3
+            END ASC,
+            COALESCE(MIN(p.ipsae_min), -1) DESC,
+            COALESCE(MAX(p.ipsae_min), -1) DESC,
+            c.candidate_id ASC
         LIMIT ?
         """,
-        params,
+        tuple(params_list),
     )
     for r in rows:
         try:
@@ -206,6 +253,8 @@ def build_candidates_payload(store: FlywheelStore, target_id: str | None, limit:
             r["rejection_reasons_list"] = []
         r["has_cif"] = bool(r.get("cif_relpath"))
         r["has_pae"] = bool(r.get("pae_u8_relpath"))
+        r["is_verified_floor"] = int(r.get("n_official_seeds") or 0) >= 5
+        r["seq_key"] = str(r.get("seq_sha256") or "")[:10]
     return rows
 
 
@@ -306,12 +355,15 @@ def build_memory_overview(project_root: Path, mem: MemoryStore) -> dict[str, Any
 
 _CLUSTER_CACHE_LOCK = threading.Lock()
 _CLUSTER_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_CLUSTER_CACHE_WATERMARK: dict[tuple[str, str], int] = {}
+_CLUSTER_REQ_SEQ = 0
 _CLUSTER_CACHE_TTL_SEC = 10.0
 _CLUSTER_STALE_FALLBACK_SEC = 120.0
 
 
 def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -> dict[str, Any]:
     """Read-only fast snapshot of Compute-Hub / cached cluster GPUs (never executes SSH)."""
+    global _CLUSTER_REQ_SEQ
     local_cfg = load_local_settings(project_root)
     hub_url = local_cfg["compute_hub_url"]
     hub_token_file = local_cfg.get("compute_hub_token_file") or None
@@ -319,10 +371,13 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
     now_mono = time.monotonic()
 
     with _CLUSTER_CACHE_LOCK:
+        _CLUSTER_REQ_SEQ += 1
+        req_seq = _CLUSTER_REQ_SEQ
         cached_entry = _CLUSTER_CACHE.get(cache_key)
         if (
             not force_refresh
             and cached_entry is not None
+            and not cached_entry.get("invalidated")
             and (now_mono - float(cached_entry["ts"])) < _CLUSTER_CACHE_TTL_SEC
         ):
             return dict(cached_entry["payload"])
@@ -362,6 +417,18 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
             try:
                 raw_pools = client.list_pools()
                 pools = raw_pools if isinstance(raw_pools, list) else list(raw_pools.get("pools") or [])
+                pool_probe_errors: list[str] = []
+                for p in pools:
+                    if not isinstance(p, dict):
+                        continue
+                    if str(p.get("mode") or "").lower() == "disabled":
+                        continue
+                    perr = str(p.get("probe_error") or "").strip()
+                    if perr:
+                        pid = str(p.get("provider_id") or p.get("kind") or "pool")
+                        pool_probe_errors.append(f"{pid}: {perr[-150:]}")
+                if pool_probe_errors:
+                    hub_errors.append("pool probe_error (" + "; ".join(pool_probe_errors) + ")")
             except Exception as exc:
                 pools = []
                 hub_errors.append(f"list_pools: {str(exc)[-150:]}")
@@ -392,10 +459,30 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
             if isinstance(g, dict) and float(g.get("total_vram_gb") or 0.0) > 0.0
         ]
         if prev_real and (now_mono - float(cached_entry["ts"])) < _CLUSTER_STALE_FALLBACK_SEC:
+            with _CLUSTER_CACHE_LOCK:
+                current_entry = _CLUSTER_CACHE.get(cache_key)
+                cur_seq = int(current_entry.get("req_seq", 0)) if current_entry is not None else 0
+                wm = _CLUSTER_CACHE_WATERMARK.get(cache_key, 0)
+                if (
+                    current_entry is not None
+                    and cur_seq > req_seq
+                    and not current_entry.get("invalidated")
+                ):
+                    return dict(current_entry["payload"])
+                if req_seq >= max(cur_seq, wm):
+                    _CLUSTER_CACHE_WATERMARK[cache_key] = req_seq
+                    if current_entry is not None:
+                        current_entry["invalidated"] = True
+                        current_entry["req_seq"] = req_seq
             merged = dict(prev_payload)
             merged["hub_reachable"] = hub_reachable
             merged["source"] = "compute_hub_cached" if hub_reachable else "cached_snapshot"
-            merged["hub_error"] = hub_error
+            merged["hub_error"] = hub_error or (
+                "compute-hub 实时 GPU 列表查询未成功，当前展示缓存快照"
+                if hub_reachable
+                else "compute-hub 暂不可达，当前展示缓存快照"
+            )
+            merged["stale"] = True
             if pools:
                 merged["pools"] = pools
             if ready_envs:
@@ -422,30 +509,140 @@ def build_cluster_snapshot(project_root: Path, *, force_refresh: bool = False) -
                 except Exception:
                     pass
 
+    is_stale = bool(hub_error or (not hub_reachable) or source in {"compute_hub_cached", "cached_snapshot"})
+    resolved_err = hub_error or (
+        "compute-hub 暂不可达"
+        if not hub_reachable
+        else ("算力中心当前返回缓存快照（实时查询未成功）" if source in {"compute_hub_cached", "cached_snapshot"} else None)
+    )
     payload = {
         "source": source,
         "hub_url": hub_url,
         "hub_reachable": hub_reachable,
-        "hub_error": hub_error,
+        "hub_error": resolved_err,
+        "stale": is_stale,
         "gpus": gpus,
         "pools": pools,
         "ready_envs": ready_envs,
     }
-    if real_gpus:
+    if is_stale or not real_gpus:
         with _CLUSTER_CACHE_LOCK:
-            _CLUSTER_CACHE[cache_key] = {"ts": now_mono, "payload": dict(payload)}
+            current_entry = _CLUSTER_CACHE.get(cache_key)
+            cur_seq = int(current_entry.get("req_seq", 0)) if current_entry is not None else 0
+            wm = _CLUSTER_CACHE_WATERMARK.get(cache_key, 0)
+            if req_seq >= max(cur_seq, wm):
+                _CLUSTER_CACHE_WATERMARK[cache_key] = req_seq
+                if current_entry is not None:
+                    current_entry["invalidated"] = True
+                    current_entry["req_seq"] = req_seq
+    else:
+        with _CLUSTER_CACHE_LOCK:
+            current_entry = _CLUSTER_CACHE.get(cache_key)
+            cur_seq = int(current_entry.get("req_seq", 0)) if current_entry is not None else 0
+            wm = _CLUSTER_CACHE_WATERMARK.get(cache_key, 0)
+            if req_seq > max(cur_seq, wm):
+                _CLUSTER_CACHE_WATERMARK[cache_key] = req_seq
+                _CLUSTER_CACHE[cache_key] = {
+                    "req_seq": req_seq,
+                    "ts": time.monotonic(),
+                    "invalidated": False,
+                    "payload": dict(payload),
+                }
     return payload
 
 
+_ALLOWED_ASSET_SUFFIXES = {
+    ".cif", ".pdb", ".npz", ".json", ".png", ".svg", ".jpg", ".jpeg", ".fa", ".fasta", ".txt",
+}
+
+
 def _resolve_under_runs(project_root: Path, raw_path: str | None) -> Path | None:
+    """Strictly confine downloadable assets to displayable files under runs/_flywheel/assets or runs/_shared_targets."""
     if not raw_path:
         return None
     p = Path(raw_path)
     resolved = p.resolve() if p.is_absolute() else (project_root / p).resolve()
-    runs_root = (project_root / "runs").resolve()
-    if not resolved.is_relative_to(runs_root) or not resolved.is_file():
+    if not resolved.is_file():
+        return None
+    if resolved.suffix.lower() not in _ALLOWED_ASSET_SUFFIXES:
+        return None
+    allowed_roots = (
+        (project_root / "runs/_flywheel/assets").resolve(),
+        (project_root / "runs/_shared_targets").resolve(),
+    )
+    if not any(resolved.is_relative_to(root) for root in allowed_roots):
         return None
     return resolved
+
+
+_WIKI_SYNC_LOCK = threading.Lock()
+_WIKI_SYNC_CACHE: dict[str, dict[str, Any]] = {}
+_WIKI_SYNC_TTL_SEC = 60.0
+
+
+def _vault_content_signature(vdir: Path) -> tuple[tuple[str, str], ...]:
+    items: list[tuple[str, str]] = []
+    try:
+        vroot = Path(vdir).resolve()
+        for p in sorted(vroot.rglob("*.md")):
+            rel = p.relative_to(vroot).as_posix()
+            if any(part.startswith(".") for part in Path(rel).parts):
+                continue
+            try:
+                sha = hashlib.sha256(p.read_bytes()).hexdigest()
+                items.append((rel, sha))
+            except OSError:
+                continue
+    except OSError:
+        return ()
+    return tuple(sorted(items))
+
+
+def _wiki_sync_cached(
+    project_root: Path,
+    *,
+    force: bool = False,
+    force_paths: set[str] | None = None,
+) -> tuple[Path, WikiIndex, dict[str, Any]]:
+    vdir = ensure_vault_initialized(project_root)
+    idx = WikiIndex(resolve_wiki_index_db(project_root))
+    key = str(vdir)
+    now = time.monotonic()
+    vault_sig = _vault_content_signature(vdir)
+    with _WIKI_SYNC_LOCK:
+        cached = _WIKI_SYNC_CACHE.get(key)
+        if not force and not force_paths and cached and cached.get("sig") == vault_sig and (now - cached["ts"]) < _WIKI_SYNC_TTL_SEC:
+            return vdir, idx, cached["sync"]
+        sync = idx.sync(vdir, force_paths=force_paths)
+        _WIKI_SYNC_CACHE[key] = {"ts": now, "sig": idx.indexed_content_signature(), "sync": sync}
+        return vdir, idx, sync
+
+
+def _trusted_local_host(host_hdr: str | None, server_port: int) -> bool:
+    if not host_hdr:
+        return True
+    h = host_hdr.strip().lower()
+    allowed = {
+        f"127.0.0.1:{server_port}",
+        f"localhost:{server_port}",
+        f"[::1]:{server_port}",
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+    }
+    return h in allowed
+
+
+def _trusted_origin(origin_hdr: str | None, server_port: int) -> bool:
+    if not origin_hdr:
+        return True
+    o = origin_hdr.strip().lower().rstrip("/")
+    allowed = {
+        f"http://127.0.0.1:{server_port}",
+        f"http://localhost:{server_port}",
+        f"http://[::1]:{server_port}",
+    }
+    return o in allowed
 
 
 def create_dashboard_server(
@@ -459,6 +656,15 @@ def create_dashboard_server(
     dash_dir = Path(__file__).resolve().parent
     studio_dist = dash_dir / "studio/dist"
     vendor_dir = dash_dir / "vendor"
+    csrf_token = secrets.token_urlsafe(24)
+
+    def _open_ro_store() -> FlywheelStore:
+        p = fw_root / "flywheel.sqlite"
+        return FlywheelStore(p, read_only=p.is_file())
+
+    def _open_ro_mem() -> MemoryStore:
+        p = fw_root / "memory.sqlite"
+        return MemoryStore(p, read_only=p.is_file())
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -479,87 +685,60 @@ def create_dashboard_server(
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
-            store = FlywheelStore(fw_root / "flywheel.sqlite")
-            mem = MemoryStore(fw_root / "memory.sqlite")
 
+            # Fast zero-DB routes first (static assets, health, settings, cluster, lite)
             if path == "/api/health":
-                return self._json({"ok": True, "vnext": True, "project": str(project_root)})
+                return self._json({
+                    "ok": True,
+                    "vnext": True,
+                    "project": str(project_root),
+                    "workspace_name": project_root.name,
+                    "csrf_token": csrf_token,
+                })
             if path == "/api/settings":
                 return self._json(public_local_settings(project_root))
-            if path in {"/api/flywheel/overview", "/api/overview"}:
-                return self._json(build_overview_payload(project_root, store, mem))
-            if path in {"/api/flywheel/arms", "/api/arms"}:
-                arms = store.query_all("SELECT * FROM arms ORDER BY priority_ucb DESC, arm_id")
-                for a in arms:
-                    try:
-                        a["recipe"] = json.loads(a.get("recipe_json") or "{}")
-                    except json.JSONDecodeError:
-                        a["recipe"] = {}
-                return self._json({"arms": arms})
-            if path in {"/api/flywheel/telemetry", "/api/telemetry"}:
-                return self._json({
-                    "snapshots": store.query_all("SELECT * FROM telemetry_snapshots ORDER BY snap_id DESC LIMIT 48"),
-                    "events": store.query_all("SELECT * FROM rsi_events ORDER BY event_id DESC LIMIT 50"),
-                    "offline_triggers": evaluate_offline_rsi_triggers(store),
-                })
-            if path == "/api/flywheel/elites":
-                tid = (qs.get("target") or ["EGFR"])[0].upper()
-                if tid == "ALL":
-                    all_targets = [r["target_id"] for r in store.query_all("SELECT target_id FROM targets ORDER BY target_id")]
-                    return self._json({"by_target": {t: store.map_elites_grid(t) for t in all_targets}})
-                return self._json({"target_id": tid, "elites": store.map_elites_grid(tid)})
-            if path == "/api/flywheel/candidates":
-                tid = (qs.get("target") or [""])[0].upper() or None
-                limit = min(300, max(1, int((qs.get("limit") or ["120"])[0])))
-                return self._json({"target_id": tid, "candidates": build_candidates_payload(store, tid, limit=limit)})
-            if path == "/api/flywheel/candidate":
-                cid = (qs.get("id") or [""])[0].strip()
-                detail = build_candidate_detail(store, cid) if cid else None
-                if detail is None:
-                    return self._json({"error": f"Candidate not found: {cid}"}, status=HTTPStatus.NOT_FOUND)
-                return self._json(detail)
             if path == "/api/flywheel/cluster":
                 return self._json(build_cluster_snapshot(project_root))
             if path == "/api/flywheel/asset":
                 rel = (qs.get("path") or [""])[0]
                 fp = _resolve_under_runs(project_root, rel)
                 if fp is None:
-                    return self._json({"error": "Asset not found or outside runs/"}, status=HTTPStatus.NOT_FOUND)
+                    return self._json({"error": "Asset not found or disallowed path"}, status=HTTPStatus.NOT_FOUND)
                 ctype = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
                 return self._send(HTTPStatus.OK, fp.read_bytes(), ctype)
-            if path == "/api/memory/overview":
-                return self._json(build_memory_overview(project_root, mem))
-            if path == "/api/memory/recall":
-                q = (qs.get("q") or [""])[0]
-                offline = (qs.get("offline") or ["0"])[0] in {"1", "true", "yes"}
-                tag = (qs.get("tag") or [None])[0]
-                jcfg = load_jev_config(project_root)
-                return self._json(recall_sag2(mem, q, tag=tag, offline=offline, jev_cfg=jcfg))
-            if path == "/api/evolution/reviews":
-                st = (qs.get("status") or ["pending"])[0]
-                return self._json({"reviews": mem.list_reviews(status=st, limit=100)})
-            if path == "/api/evolution/agendas":
-                st = (qs.get("status") or ["OPEN"])[0]
-                return self._json({"agendas": mem.list_agendas(status=st, limit=80)})
-            if path == "/api/evolution/policy":
-                return self._json({
-                    "policy": load_strategy_policy(store),
-                    "engines": compute_engine_scorecards(store),
-                })
-            if path == "/api/evolution/archive":
-                st = (qs.get("status") or [None])[0]
-                return self._json({"archive": list_archive(store, status=st, limit=60)})
-            if path == "/api/director/status":
-                from src.director import evaluate_wake_gate
+            if path == "/lite":
+                return self._send(HTTPStatus.OK, _LITE_HTML.encode("utf-8"), "text/html; charset=utf-8")
 
-                return self._json({
-                    "gate": evaluate_wake_gate(project_root, store, mem),
-                    "runs": store.list_director_runs(limit=15),
-                })
+            # Serve offline local Mol* vendor assets (/vendor/* and legacy /ui/vendor/*)
+            for prefix in ("/vendor/", "/ui/vendor/"):
+                if path.startswith(prefix) and vendor_dir.is_dir():
+                    rel_v = path.removeprefix(prefix).lstrip("/")
+                    cand_v = (vendor_dir / rel_v).resolve()
+                    if cand_v.is_relative_to(vendor_dir.resolve()) and cand_v.is_file():
+                        ctype = mimetypes.guess_type(cand_v.name)[0] or "application/octet-stream"
+                        return self._send(HTTPStatus.OK, cand_v.read_bytes(), ctype, cache="public, max-age=86400")
+
+            # Serve prebuilt React Studio assets from / and /studio/ without opening SQLite
+            if not path.startswith("/api/"):
+                if studio_dist.is_dir():
+                    clean_path = path.removeprefix("/studio") if path.startswith("/studio") else path
+                    rel_p = "index.html" if clean_path in ("", "/") else clean_path.lstrip("/")
+                    cand = (studio_dist / rel_p).resolve()
+                    if cand.is_relative_to(studio_dist.resolve()) and cand.is_file():
+                        ctype = mimetypes.guess_type(cand.name)[0] or "application/octet-stream"
+                        cache_hdr = "public, max-age=3600" if rel_p.startswith("assets/") else "no-store"
+                        return self._send(HTTPStatus.OK, cand.read_bytes(), ctype, cache=cache_hdr)
+                    if "." not in Path(rel_p).name:
+                        idx_p = studio_dist / "index.html"
+                        if idx_p.is_file():
+                            return self._send(HTTPStatus.OK, idx_p.read_bytes(), "text/html; charset=utf-8")
+                if path == "/":
+                    return self._send(HTTPStatus.OK, _LITE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                return self._json({"error": f"Not found: {path}"}, status=HTTPStatus.NOT_FOUND)
+
+            # Wiki API routes (single-flight mtime-cached sync, no flywheel DB open)
             if path == "/api/wiki/tree":
-                vdir = ensure_vault_initialized(project_root)
-                idx = WikiIndex(resolve_wiki_index_db(project_root))
-                sync = idx.sync(vdir)
+                vdir, idx, sync = _wiki_sync_cached(project_root)
                 folder = (qs.get("folder") or [None])[0]
                 return self._json({
                     "vault_dir": str(vdir),
@@ -568,17 +747,31 @@ def create_dashboard_server(
                     "notes": list_vault_notes(vdir, folder=folder),
                 })
             if path == "/api/wiki/note":
-                vdir = ensure_vault_initialized(project_root)
                 rel = (qs.get("path") or ["index.md"])[0]
                 try:
+                    vdir, idx, _ = _wiki_sync_cached(project_root)
                     note = read_vault_note(vdir, rel)
-                    idx = WikiIndex(resolve_wiki_index_db(project_root))
-                    idx.sync(vdir)
-                    return self._json({"note": note, "links": idx.get_links(note["path"])})
+                    idx_sha, links = idx.get_links_with_sha(note["path"])
+                    for _ in range(3):
+                        if idx_sha == note["sha256"]:
+                            break
+                        vdir, idx, _ = _wiki_sync_cached(project_root, force=True, force_paths={note["path"]})
+                        note = read_vault_note(vdir, rel)
+                        idx_sha, links = idx.get_links_with_sha(note["path"])
+                    if idx_sha != note["sha256"]:
+                        return self._json(
+                            {
+                                "error": "Vault note changed concurrently while indexing; please retry",
+                                "path": note["path"],
+                                "retryable": True,
+                            },
+                            status=HTTPStatus.CONFLICT,
+                        )
+                    return self._json({"note": note, "links": links})
                 except (FileNotFoundError, ValueError) as exc:
                     return self._json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
             if path == "/api/wiki/search":
-                vdir = ensure_vault_initialized(project_root)
+                vdir, _, _ = _wiki_sync_cached(project_root)
                 q = (qs.get("q") or [""])[0]
                 offline = (qs.get("offline") or ["0"])[0] in {"1", "true", "yes"}
                 hops = min(3, max(1, int((qs.get("hops") or ["2"])[0])))
@@ -599,35 +792,110 @@ def create_dashboard_server(
                         jev_cfg=jcfg,
                     )
                 )
-            if path == "/lite":
-                return self._send(HTTPStatus.OK, _LITE_HTML.encode("utf-8"), "text/html; charset=utf-8")
 
-            # Serve offline local Mol* vendor assets (/vendor/* and legacy /ui/vendor/*)
-            for prefix in ("/vendor/", "/ui/vendor/"):
-                if path.startswith(prefix) and vendor_dir.is_dir():
-                    rel_v = path.removeprefix(prefix).lstrip("/")
-                    cand_v = (vendor_dir / rel_v).resolve()
-                    if cand_v.is_relative_to(vendor_dir.resolve()) and cand_v.is_file():
-                        ctype = mimetypes.guess_type(cand_v.name)[0] or "application/octet-stream"
-                        return self._send(HTTPStatus.OK, cand_v.read_bytes(), ctype, cache="public, max-age=86400")
+            # Memory-only routes (lazy read-only MemoryStore)
+            if path == "/api/memory/overview":
+                return self._json(build_memory_overview(project_root, _open_ro_mem()))
+            if path == "/api/memory/recall":
+                q = (qs.get("q") or [""])[0]
+                offline = (qs.get("offline") or ["0"])[0] in {"1", "true", "yes"}
+                tag = (qs.get("tag") or [None])[0]
+                jcfg = load_jev_config(project_root)
+                return self._json(recall_sag2(_open_ro_mem(), q, tag=tag, offline=offline, jev_cfg=jcfg))
+            if path == "/api/evolution/reviews":
+                st = (qs.get("status") or ["pending"])[0]
+                return self._json({"reviews": _open_ro_mem().list_reviews(status=st, limit=100)})
+            if path == "/api/evolution/agendas":
+                st = (qs.get("status") or ["OPEN"])[0]
+                return self._json({"agendas": _open_ro_mem().list_agendas(status=st, limit=80)})
 
-            # Serve prebuilt React Studio assets from / and /studio/
-            if studio_dist.is_dir():
-                clean_path = path.removeprefix("/studio") if path.startswith("/studio") else path
-                rel_p = "index.html" if clean_path in ("", "/") else clean_path.lstrip("/")
-                cand = (studio_dist / rel_p).resolve()
-                if cand.is_relative_to(studio_dist.resolve()) and cand.is_file():
-                    ctype = mimetypes.guess_type(cand.name)[0] or "application/octet-stream"
-                    cache_hdr = "public, max-age=3600" if rel_p.startswith("assets/") else "no-store"
-                    return self._send(HTTPStatus.OK, cand.read_bytes(), ctype, cache=cache_hdr)
-                # SPA route fallback for non-API paths
-                if not path.startswith("/api/") and "." not in Path(rel_p).name:
-                    idx = studio_dist / "index.html"
-                    if idx.is_file():
-                        return self._send(HTTPStatus.OK, idx.read_bytes(), "text/html; charset=utf-8")
+            # Flywheel read-only routes (lazy mode=ro FlywheelStore)
+            if path in {"/api/flywheel/overview", "/api/overview"}:
+                return self._json(build_overview_payload(project_root, _open_ro_store(), _open_ro_mem()))
+            if path in {"/api/flywheel/arms", "/api/arms"}:
+                arms = _open_ro_store().query_all("SELECT * FROM arms ORDER BY priority_ucb DESC, arm_id")
+                for a in arms:
+                    try:
+                        a["recipe"] = json.loads(a.get("recipe_json") or "{}")
+                    except json.JSONDecodeError:
+                        a["recipe"] = {}
+                return self._json({"arms": arms})
+            if path in {"/api/flywheel/telemetry", "/api/telemetry"}:
+                store = _open_ro_store()
+                win = (qs.get("window") or ["24h"])[0]
+                bucket = (qs.get("bucket") or ["auto"])[0]
+                tel = build_telemetry_windowed(store, window=win, bucket=bucket)
+                return self._json({
+                    **tel,
+                    "events": store.query_all("SELECT * FROM rsi_events ORDER BY event_id DESC LIMIT 50"),
+                    "offline_triggers": evaluate_offline_rsi_triggers(store),
+                })
+            if path == "/api/flywheel/progress":
+                store = _open_ro_store()
+                win = (qs.get("window") or ["24h"])[0]
+                tid = (qs.get("target") or [""])[0].upper() or None
+                return self._json(build_progress_payload(store, window=win, target_id=tid))
+            if path == "/api/flywheel/changes":
+                win = (qs.get("window") or ["24h"])[0]
+                limit = min(100, max(1, int((qs.get("limit") or ["40"])[0])))
+                return self._json(build_changes_payload(_open_ro_store(), _open_ro_mem(), window=win, limit=limit))
+            if path == "/api/flywheel/elites":
+                store = _open_ro_store()
+                tid = (qs.get("target") or ["EGFR"])[0].upper()
+                if tid == "ALL":
+                    all_targets = [r["target_id"] for r in store.query_all("SELECT target_id FROM targets ORDER BY target_id")]
+                    return self._json({"by_target": {t: store.map_elites_grid(t) for t in all_targets}})
+                return self._json({"target_id": tid, "elites": store.map_elites_grid(tid)})
+            if path == "/api/flywheel/sequences":
+                store = _open_ro_store()
+                tid = (qs.get("target") or [""])[0].upper() or None
+                view = (qs.get("view") or ["all"])[0]
+                sort = (qs.get("sort") or ["tiered"])[0]
+                limit = min(400, max(1, int((qs.get("limit") or ["150"])[0])))
+                offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                return self._json(build_sequences_payload(store, tid, view=view, sort=sort, limit=limit, offset=offset))
+            if path == "/api/flywheel/sequence":
+                store = _open_ro_store()
+                key = (qs.get("key") or qs.get("id") or [""])[0].strip()
+                tid = (qs.get("target") or [""])[0].upper() or None
+                detail = build_sequence_detail(store, key, target_id=tid) if key else None
+                if detail is None:
+                    return self._json({"error": f"Sequence not found: {key}"}, status=HTTPStatus.NOT_FOUND)
+                return self._json(detail)
+            if path == "/api/flywheel/candidates":
+                store = _open_ro_store()
+                tid = (qs.get("target") or [""])[0].upper() or None
+                limit = min(300, max(1, int((qs.get("limit") or ["120"])[0])))
+                inc_rej = (qs.get("include_rejected") or ["0"])[0] in {"1", "true", "yes"}
+                return self._json({
+                    "target_id": tid,
+                    "candidates": build_candidates_payload(store, tid, limit=limit, include_rejected=inc_rej),
+                })
+            if path == "/api/flywheel/candidate":
+                cid = (qs.get("id") or [""])[0].strip()
+                detail = build_candidate_detail(_open_ro_store(), cid) if cid else None
+                if detail is None:
+                    return self._json({"error": f"Candidate not found: {cid}"}, status=HTTPStatus.NOT_FOUND)
+                return self._json(detail)
+            if path == "/api/evolution/policy":
+                store = _open_ro_store()
+                return self._json({
+                    "policy": load_strategy_policy(store),
+                    "engines": compute_engine_scorecards(store),
+                })
+            if path == "/api/evolution/archive":
+                st = (qs.get("status") or [None])[0]
+                return self._json({"archive": list_archive(_open_ro_store(), status=st, limit=60)})
+            if path == "/api/director/status":
+                from src.director import evaluate_wake_gate
 
-            if path == "/":
-                return self._send(HTTPStatus.OK, _LITE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                store = _open_ro_store()
+                mem = _open_ro_mem()
+                return self._json({
+                    "gate": evaluate_wake_gate(project_root, store, mem),
+                    "runs": store.list_director_runs(limit=15),
+                })
+
             return self._json({"error": f"Not found: {path}"}, status=HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802
@@ -644,6 +912,20 @@ def create_dashboard_server(
             }
             if path not in allowed_post:
                 return self._json({"error": f"Not found: {path}"}, status=HTTPStatus.NOT_FOUND)
+
+            # Local CSRF & Host/Origin/Content-Type guards before reading body
+            srv_port = int(self.server.server_address[1])
+            if not _trusted_local_host(self.headers.get("Host"), srv_port):
+                return self._json({"error": "Forbidden Host header"}, status=HTTPStatus.FORBIDDEN)
+            if not _trusted_origin(self.headers.get("Origin"), srv_port):
+                return self._json({"error": "Cross-origin POST rejected"}, status=HTTPStatus.FORBIDDEN)
+            ctype_hdr = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype_hdr != "application/json":
+                return self._json({"error": "Content-Type must be application/json"}, status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            req_token = (self.headers.get("X-Studio-Token") or "").strip()
+            if not req_token or not hmac.compare_digest(req_token, csrf_token):
+                return self._json({"error": "Missing or invalid X-Studio-Token"}, status=HTTPStatus.FORBIDDEN)
+
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -660,12 +942,14 @@ def create_dashboard_server(
                 store = FlywheelStore(fw_root / "flywheel.sqlite")
                 mem = MemoryStore(fw_root / "memory.sqlite")
                 if path == "/api/evolution/reviews/approve":
+                    approve_all_flag = bool(payload.get("approve_all", False))
                     res = resolve_review_approve(
                         project_root,
                         store,
                         mem,
                         snapshot_id=int(payload["snapshot_id"]) if payload.get("snapshot_id") is not None else None,
-                        approve_all=bool(payload.get("approve_all", False)),
+                        approve_all=approve_all_flag,
+                        exclude_pre_approval=bool(payload.get("exclude_pre_approval", approve_all_flag)),
                         git_commit_l3b=bool(payload.get("git_commit", False)),
                     )
                     return self._json(res, status=HTTPStatus.OK)
@@ -700,7 +984,7 @@ def create_dashboard_server(
                         append=bool(payload.get("append", False)),
                         log_entry=payload.get("log_entry"),
                     )
-                    sync = WikiIndex(resolve_wiki_index_db(project_root)).sync(vdir)
+                    _, _, sync = _wiki_sync_cached(project_root, force=True)
                     return self._json({"ok": True, "note": note, "sync": sync}, status=HTTPStatus.OK)
                 if path == "/api/director/trigger":
                     from src.director import evaluate_wake_gate, run_director_once

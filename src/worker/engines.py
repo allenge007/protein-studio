@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import io
 import json
 import math
@@ -305,17 +306,28 @@ class ClusterComputeBackend:
                 out.add(env_name)
         return out
 
-    def probe_gpus(self) -> list[dict[str, Any]]:
+    def probe_gpus(self, *, persist: bool = True) -> list[dict[str, Any]]:
         if not self.available or self.monitor is None:
             return []
-        self.monitor.refresh()
+        if not persist and hasattr(self.monitor, "probe_readonly_nodes"):
+            nodes = self.monitor.probe_readonly_nodes()
+        else:
+            try:
+                ref_params = inspect.signature(self.monitor.refresh).parameters
+                accepts_persist = ("persist" in ref_params) or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in ref_params.values()
+                )
+            except (TypeError, ValueError):
+                accepts_persist = False
+            self.monitor.refresh(persist=persist) if accepts_persist else self.monitor.refresh()
+            nodes = self.monitor.nodes
         sharing = (self.cluster_cfg.get("gpu_selection_policy") or {}).get("sharing", {})
         need_samples = int(sharing.get("trend_samples", 3))
         min_obs_sec = float(sharing.get("min_observation_sec", 20.0))
         max_util = float(sharing.get("max_util_pct", 20.0))
 
         gpus: list[dict[str, Any]] = []
-        for node in self.monitor.nodes:
+        for node in nodes:
             if not node.reachable or node.error or node.shared_fs_mounted is False:
                 continue
             v_envs = self._validated_envs_for(node.name, node.host)
@@ -842,11 +854,18 @@ class ClusterComputeBackend:
             cmd, stage_meta = self._stage_esmfold2(job, payload, stage_dir)
             if not stage_meta.get("pred_meta"):
                 shutil.rmtree(scratch, ignore_errors=True)
-                return {"status": "FAILED", "error": "ALL_PREDICTIONS_CACHED_EMPTY_BATCH"}
+                return {"status": "SUCCEEDED_CACHED", "error": None}
         else:
-            raise ValueError(f"Unsupported cluster job kind: {kind!r}")
+            shutil.rmtree(scratch, ignore_errors=True)
+            return {"status": "FAILED", "error": f"UNSUPPORTED_JOB_KIND:{kind}"}
 
-        remote_workdir = f"{self.remote_jobs_base}/{job_id}"
+        attempt = max(int(payload.get("dispatch_attempt") or 0), int(payload.get("retry_count") or 0)) + 1
+        payload["dispatch_attempt"] = attempt
+        remote_workdir = (
+            f"{self.remote_jobs_base}/{job_id}"
+            if attempt <= 1
+            else f"{self.remote_jobs_base}/{job_id}-a{attempt}"
+        )
         _upload_directory(self.cluster_cfg, host, stage_dir, remote_workdir)
         shutil.rmtree(stage_dir, ignore_errors=True)
 
@@ -865,8 +884,6 @@ class ClusterComputeBackend:
             "shared": shared,
             "memory_budget_mb": math.ceil(budget_gb * 1024),
         }
-        attempt = int(payload.get("dispatch_attempt") or 0) + 1
-        payload["dispatch_attempt"] = attempt
         plan = {
             "status": "PLANNED",
             "allocation": alloc,
@@ -936,7 +953,7 @@ class ClusterComputeBackend:
         extract_dir = scratch_dir / "extracted"
         extract_dir.mkdir(parents=True, exist_ok=True)
         with tarfile.open(tar_dst, "r:gz") as tar:
-            tar.extractall(extract_dir)
+            tar.extractall(extract_dir, filter="data")
         return execution, extract_dir, payload
 
     def collect_and_score(self, job: dict[str, Any], scratch_dir: Path) -> list[dict[str, Any]] | dict[str, Any]:
@@ -1014,7 +1031,14 @@ class ClusterComputeBackend:
                     "expected_framework_seq": vhh_design["expected_framework_seq"] if vhh_design else None,
                 })
             if not backbones:
-                raise RuntimeError(f"RFD4 job {job_id} ({kind}) produced 0 framework-valid backbones")
+                shutil.rmtree(handoff_dir, ignore_errors=True)
+                return {
+                    "peak_vram_mb": execution.get("peak_job_memory_mb") or execution.get("peak_device_memory_mb"),
+                    "wall_time_sec": float(execution.get("wall_time_sec") or 0.0),
+                    "summary": {"produced": 0, "empty_reason": "ZERO_VALID_BACKBONES"},
+                    "empty_reason": "ZERO_VALID_BACKBONES",
+                    "next_jobs": [],
+                }
             mpnn_job = {
                 "kind": "PROTEINMPNN_DESIGN",
                 "environment": "env_proteinmpnn",
@@ -1036,13 +1060,27 @@ class ClusterComputeBackend:
             }
 
         if kind == "PROTEINMPNN_DESIGN":
+            from src.core.clustering import resolve_cluster_id
+
             t_row = self.store.query_all("SELECT * FROM targets WHERE target_id=?", (job["target_id"],))[0]
+            mtype = str(t_row["molecule_type"])
+            # Exclude rows belonging to this exact job's backbones so settlement replay never self-duplicates
+            own_cids = {
+                f"{bb['backbone_id']}-s{idx:02d}"
+                for bb in payload["backbones"]
+                for idx in range(1, int(payload.get("mpnn_count", 16)) + 5)
+            }
             seen_seqs = {
                 r["sequence"]
-                for r in self.store.query_all("SELECT sequence FROM candidates WHERE target_id=?", (job["target_id"],))
+                for r in self.store.query_all(
+                    "SELECT candidate_id, sequence FROM candidates WHERE target_id=?", (job["target_id"],)
+                )
+                if str(r["candidate_id"]) not in own_cids
             }
             passing: list[dict[str, Any]] = []
             n_total = 0
+            n_dup = 0
+            reason_counts: dict[str, int] = {}
             for bb in payload["backbones"]:
                 fa_path = extract_dir / "output/seqs" / f"{Path(bb['pdb_path']).stem}.fa"
                 if not fa_path.is_file():
@@ -1054,23 +1092,40 @@ class ClusterComputeBackend:
                     cid = f"{bb['backbone_id']}-s{sidx:02d}"
                     ok, reasons = run_t0_checks(
                         seq,
-                        molecule_type=str(t_row["molecule_type"]),
+                        molecule_type=mtype,
                         len_min=int(t_row["len_min"]),
                         len_max=int(t_row["len_max"]),
                         expected_fw_positions=bb.get("framework_positions"),
                         expected_fw_seq=bb.get("expected_framework_seq"),
                     )
-                    if ok and seq in seen_seqs:
-                        ok = False
-                        reasons.append("DUPLICATE_SEQUENCE")
+                    if seq in seen_seqs:
+                        n_dup += 1
+                        if ok:
+                            ok = False
+                        if "DUPLICATE_SEQUENCE" not in reasons:
+                            reasons.append("DUPLICATE_SEQUENCE")
+                    for rsn in reasons:
+                        reason_counts[rsn] = reason_counts.get(rsn, 0) + 1
+                    cluster_id = resolve_cluster_id(
+                        self.store,
+                        str(job["target_id"]),
+                        seq,
+                        molecule_type=mtype,
+                    )
                     if ok:
                         seen_seqs.add(seq)
-                        passing.append({"candidate_id": cid, "sequence": seq, "parent_backbone_id": bb["backbone_id"]})
+                        passing.append({
+                            "candidate_id": cid,
+                            "sequence": seq,
+                            "parent_backbone_id": bb["backbone_id"],
+                            "cluster_id": cluster_id,
+                        })
                     self.store.record_candidate(
                         cid,
                         target_id=str(job["target_id"]),
                         arm_id=str(job["arm_id"]),
                         parent_backbone_id=str(bb["backbone_id"]),
+                        cluster_id=cluster_id,
                         sequence=seq,
                         t0_pass=ok,
                         rejection_reasons=reasons,
@@ -1090,10 +1145,26 @@ class ClusterComputeBackend:
                     "candidates": selected,
                     "seeds": [42],
                 })
+            empty_reason = None
+            if not selected:
+                if n_total == 0:
+                    empty_reason = "MISSING_MPNN_FASTA"
+                elif reason_counts:
+                    top_rsn = max(reason_counts.items(), key=lambda kv: kv[1])[0]
+                    empty_reason = f"ALL_T0_REJECTED:{top_rsn}"
+                else:
+                    empty_reason = "ZERO_SELECTED_CANDIDATES"
             return {
                 "peak_vram_mb": execution.get("peak_job_memory_mb") or execution.get("peak_device_memory_mb"),
                 "wall_time_sec": float(execution.get("wall_time_sec") or 0.0),
-                "summary": {"produced": n_total, "t0_pass": len(passing), "scheduled_score": len(selected)},
+                "summary": {
+                    "produced": n_total,
+                    "t0_pass": len(passing),
+                    "duplicate_count": n_dup,
+                    "scheduled_score": len(selected),
+                    **({"empty_reason": empty_reason} if empty_reason else {}),
+                },
+                **({"empty_reason": empty_reason} if empty_reason else {}),
                 "next_jobs": next_jobs,
             }
 
@@ -1110,10 +1181,66 @@ class ClusterComputeBackend:
         kind = str(payload.get("kind") or "")
         manifest_preds = json.loads((extract_dir / "output/predictions.json").read_text(encoding="utf-8"))
         pred_meta = meta.get("pred_meta") or {}
+        spec_by_pid: dict[str, dict[str, Any]] | None = None
         scored_records: list[dict[str, Any]] = []
         for p in manifest_preds:
             pid = str(p["prediction_id"])
-            pm = pred_meta[pid]
+            pm = pred_meta.get(pid)
+            if pm is None:
+                if spec_by_pid is None:
+                    spec_by_pid = {}
+                    payload_cands = {
+                        str(item["candidate_id"]): item
+                        for item in (payload.get("candidates") or ())
+                        if isinstance(item, dict) and item.get("candidate_id")
+                    }
+                    spec_path = extract_dir / "scoring_spec.json"
+                    if spec_path.is_file():
+                        try:
+                            spec_doc = json.loads(spec_path.read_text(encoding="utf-8"))
+                            for sp in (spec_doc.get("predictions") or ()):
+                                sp_id = str(sp.get("prediction_id") or "")
+                                if not sp_id:
+                                    continue
+                                sp_cid = str(sp["candidate_id"])
+                                sp_chains = sp.get("chains") or []
+                                binder_seq = next(
+                                    (str(c.get("sequence") or "") for c in sp_chains if c.get("role") == "binder"),
+                                    "",
+                                )
+                                proto = sp.get("protocol") or {}
+                                raw_seed = proto.get("seed")
+                                seed_val = int(raw_seed) if (raw_seed is not None and raw_seed != "") else 42
+                                c_item = payload_cands.get(sp_cid)
+                                p_bb = c_item.get("parent_backbone_id") if c_item is not None else None
+                                has_p_cid = bool(c_item is not None and "parent_cid" in c_item)
+                                p_cid = c_item.get("parent_cid") if has_p_cid else None
+                                if (p_bb is None or not has_p_cid) and getattr(self, "store", None) is not None:
+                                    db_rows = self.store.query_all(
+                                        "SELECT parent_backbone_id, parent_cid FROM candidates WHERE candidate_id=?",
+                                        (sp_cid,),
+                                    )
+                                    if db_rows:
+                                        if p_bb is None and db_rows[0].get("parent_backbone_id"):
+                                            p_bb = db_rows[0]["parent_backbone_id"]
+                                        if not has_p_cid:
+                                            p_cid = db_rows[0].get("parent_cid")
+                                            has_p_cid = True
+                                p_bb_str = str(p_bb or sp.get("parent_backbone_id") or sp_cid)
+                                if not has_p_cid and p_cid is None and "parent_cid" in sp:
+                                    p_cid = sp.get("parent_cid")
+                                spec_by_pid[sp_id] = {
+                                    "candidate_id": sp_cid,
+                                    "parent_backbone_id": p_bb_str,
+                                    "parent_cid": p_cid,
+                                    "sequence": binder_seq,
+                                    "seed": seed_val,
+                                    "protocol_digest": str(proto.get("cache_key") or ""),
+                                    "chains": sp_chains,
+                                }
+                        except Exception:
+                            pass
+                pm = spec_by_pid[pid]
             struct_p = extract_dir / p["structure_path"]
             pae_p = extract_dir / p["pae_path"]
             tok_p = extract_dir / p["chain_token_map"]
@@ -1155,7 +1282,10 @@ class ClusterComputeBackend:
             return
         if not rw.startswith(self.remote_jobs_base + "/") or ".." in Path(rw).parts:
             raise ValueError(f"Unsafe remote_workdir refused: {rw!r}")
-        cm.ssh_run(self.cluster_cfg, host, f"rm -rf {shlex.quote(rw)}", timeout=60)
+        res = cm.ssh_run(self.cluster_cfg, host, f"rm -rf {shlex.quote(rw)}", timeout=60)
+        if res is not None and int(getattr(res, "returncode", 0)) != 0:
+            err_detail = str(getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()[:300]
+            raise RuntimeError(f"SSH cleanup_remote failed on {host} (rc={res.returncode}): {err_detail}")
 
 
 class DualEngineWorkGenerator:
@@ -1237,6 +1367,7 @@ class DualEngineWorkGenerator:
             }
 
         if mode == "POINT_POLISH":
+            from src.core.clustering import resolve_cluster_id
             from src.science.generators.point_polish import SUBSTITUTIONS
 
             top = store.top_candidates(target_id, limit=15)
@@ -1281,12 +1412,20 @@ class DualEngineWorkGenerator:
                         len_max=int(target["len_max"]),
                     )
                     cid = f"{arm['arm_id']}-r{round_idx + 1}-p{pos + 1}{alt}"
+                    p_cluster = resolve_cluster_id(
+                        store,
+                        target_id,
+                        mut_seq,
+                        molecule_type=str(target["molecule_type"]),
+                        parent_cid=p_cid,
+                    )
                     store.record_candidate(
                         cid,
                         target_id=target_id,
                         arm_id=str(arm["arm_id"]),
                         parent_backbone_id=p_cid,
                         parent_cid=p_cid,
+                        cluster_id=p_cluster,
                         sequence=mut_seq,
                         generation_round=round_idx + 1,
                         t0_pass=ok_t0,
@@ -1418,6 +1557,8 @@ class DualEngineWorkGenerator:
             if not variants:
                 return None
 
+            from src.core.clustering import resolve_cluster_id
+
             cand_specs = []
             for v in variants:
                 cid = f"{arm['arm_id']}-r{round_idx + 1}-{v['variant_id']}"
@@ -1427,12 +1568,20 @@ class DualEngineWorkGenerator:
                     len_min=int(target["len_min"]),
                     len_max=int(target["len_max"]),
                 )
+                v_cluster = resolve_cluster_id(
+                    store,
+                    target_id,
+                    v["sequence"],
+                    molecule_type=str(target["molecule_type"]),
+                    parent_cid=p_cid,
+                )
                 store.record_candidate(
                     cid,
                     target_id=target_id,
                     arm_id=str(arm["arm_id"]),
                     parent_backbone_id=p_cid,
                     parent_cid=p_cid,
+                    cluster_id=v_cluster,
                     sequence=v["sequence"],
                     generation_round=round_idx + 1,
                     t0_pass=ok_t0,

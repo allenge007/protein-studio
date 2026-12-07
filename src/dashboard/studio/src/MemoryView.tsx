@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Check, GitCommitHorizontal, RotateCcw, Search, X, Zap } from "lucide-react";
-import { Button, Empty, Panel, Segments, Tag, useToast } from "./ui";
+import { Button, ConfirmModal, Empty, Panel, Segments, Tag, useToast } from "./ui";
 import {
   fetchJson,
   postJson,
@@ -65,10 +65,12 @@ function readDemoNodeCount(): number {
 export function MemoryView({
   dark,
   epoch,
+  initialFocusConceptId,
   onOpenWiki,
 }: {
   dark: boolean;
   epoch: number;
+  initialFocusConceptId?: number | null;
   onOpenWiki?: (path: string) => void;
 }) {
   const toast = useToast();
@@ -85,12 +87,28 @@ export function MemoryView({
     epoch + localEpoch,
   );
   const [busyReviewId, setBusyReviewId] = useState<number | "all" | null>(null);
+  const [reviewTab, setReviewTab] = useState<"pending" | "history">("pending");
+  const [confirmState, setConfirmState] = useState<
+    | { kind: "approve_all" }
+    | { kind: "rollback"; review: ReviewSnapshotItem }
+    | null
+  >(null);
   const mem = useMemo(
     () => (demoCount > 0 ? generateSyntheticMemory(demoCount) : liveMem),
     [demoCount, liveMem],
   );
   const allReviews = reviewData?.reviews || liveMem?.reviews || [];
   const pendingReviews = useMemo(() => allReviews.filter((r) => r.status === "pending"), [allReviews]);
+  const historyReviews = useMemo(() => allReviews.filter((r) => r.status !== "pending"), [allReviews]);
+  const pendingPostCommit = useMemo(
+    () => pendingReviews.filter((r) => r.review_mode !== "pre_approval"),
+    [pendingReviews],
+  );
+  const pendingPreApproval = useMemo(
+    () => pendingReviews.filter((r) => r.review_mode === "pre_approval"),
+    [pendingReviews],
+  );
+  const displayedReviews = reviewTab === "pending" ? pendingReviews : historyReviews;
 
   const handleApproveReview = async (snapshotId: number | null, approveAll = false) => {
     setBusyReviewId(approveAll ? "all" : snapshotId);
@@ -98,13 +116,19 @@ export function MemoryView({
       await postJson("/api/evolution/reviews/approve", {
         snapshot_id: snapshotId,
         approve_all: approveAll,
+        exclude_pre_approval: approveAll,
       });
       setLocalEpoch((n) => n + 1);
-      toast(approveAll ? "已全部 Approve & Commit" : `已批准并提交 #${snapshotId}`);
+      toast(
+        approveAll
+          ? `已批量提交 ${pendingPostCommit.length} 条 Post-Commit 快照`
+          : `已批准并提交 #${snapshotId}`,
+      );
     } catch (err) {
-      toast(err instanceof Error ? err.message : "提交失败");
+      toast(err instanceof Error ? err.message : "提交失败", true);
     } finally {
       setBusyReviewId(null);
+      setConfirmState(null);
     }
   };
 
@@ -115,17 +139,27 @@ export function MemoryView({
       setLocalEpoch((n) => n + 1);
       toast(`已回滚 / 驳回 #${snapshotId}`);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "回滚失败");
+      toast(err instanceof Error ? err.message : "回滚失败", true);
     } finally {
       setBusyReviewId(null);
+      setConfirmState(null);
     }
   };
 
   const [mode, setMode] = useState<HoronMode>("galaxy");
-  const [focusRequestId, setFocusRequestId] = useState<number | null>(null);
-  const [inspectedId, setInspectedId] = useState<number | null>(null);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [focusRequestId, setFocusRequestId] = useState<number | null>(initialFocusConceptId ?? null);
+  const [inspectedId, setInspectedId] = useState<number | null>(initialFocusConceptId ?? null);
+  const [inspectorOpen, setInspectorOpen] = useState(Boolean(initialFocusConceptId));
   const [inspectorWidth, setInspectorWidth] = useState(360);
+
+  useEffect(() => {
+    if (initialFocusConceptId != null) {
+      setMode("galaxy");
+      setFocusRequestId(initialFocusConceptId);
+      setInspectedId(initialFocusConceptId);
+      setInspectorOpen(true);
+    }
+  }, [initialFocusConceptId]);
 
   // Scope & role filters
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("ALL");
@@ -499,7 +533,8 @@ export function MemoryView({
 
           <div className="horon-topbar-right">
             <span style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
-              <strong style={{ color: "var(--foreground)" }}>{concepts.length}</strong> 概念 ·{" "}
+              <strong style={{ color: "var(--foreground)" }}>{mem?.counts?.active ?? concepts.length}</strong> 活跃 /{" "}
+              <strong style={{ color: "var(--foreground)" }}>{mem?.counts?.total ?? concepts.length}</strong> 总概念 ·{" "}
               <strong style={{ color: "var(--foreground)" }}>{mem?.transitions?.length ?? 0}</strong> 共读边
             </span>
           </div>
@@ -626,25 +661,49 @@ export function MemoryView({
                       遵循原生 Horon 乐观先行（Post-Commit + Rollback）：神经记忆、Wiki 与策略改动直接生效并留基线快照，可随时 Commit 归档或一键回滚；仅 L3b 源码合入需先审阅
                     </span>
                   </div>
-                  {pendingReviews.length > 1 && (
-                    <Button
-                      size="sm"
-                      disabled={busyReviewId !== null}
-                      onClick={() => void handleApproveReview(null, true)}
-                    >
-                      <Check size={13} />
-                      <span>全部 Approve &amp; Commit</span>
-                    </Button>
-                  )}
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                    <div className="horon-mode-switch" role="tablist" aria-label="审阅队列子视图">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={reviewTab === "pending"}
+                        className={reviewTab === "pending" ? "is-active" : ""}
+                        onClick={() => setReviewTab("pending")}
+                      >
+                        待审 ({pendingReviews.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={reviewTab === "history"}
+                        className={reviewTab === "history" ? "is-active" : ""}
+                        onClick={() => setReviewTab("history")}
+                      >
+                        历史 ({historyReviews.length})
+                      </button>
+                    </div>
+                    {reviewTab === "pending" && pendingPostCommit.length > 1 && (
+                      <Button
+                        size="sm"
+                        disabled={busyReviewId !== null}
+                        onClick={() => setConfirmState({ kind: "approve_all" })}
+                      >
+                        <Check size={13} />
+                        <span>全部 Approve &amp; Commit ({pendingPostCommit.length})</span>
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
-                {allReviews.length === 0 ? (
+                {displayedReviews.length === 0 ? (
                   <div className="horon-audit-empty">
-                    暂无待审进化快照（当 Agent 新增记忆、触发策略微调或提出 L3b 沙盒补丁时会自动汇聚至此供你把关）
+                    {reviewTab === "pending"
+                      ? "当前无待审进化快照（当 Agent 新增记忆、触发策略微调或提出 L3b 沙盒补丁时会自动汇聚至此供你把关）"
+                      : "暂无已归档或已回滚的历史审阅记录"}
                   </div>
                 ) : (
                   <div className="review-card-list">
-                    {allReviews.map((rv) => {
+                    {displayedReviews.map((rv) => {
                       const isPending = rv.status === "pending";
                       return (
                         <div key={rv.id} className={"review-item-card" + (isPending ? " is-pending" : "")}>
@@ -687,7 +746,7 @@ export function MemoryView({
                                     variant="outline"
                                     size="sm"
                                     disabled={busyReviewId !== null}
-                                    onClick={() => void handleRollbackReview(rv.id)}
+                                    onClick={() => setConfirmState({ kind: "rollback", review: rv })}
                                   >
                                     <RotateCcw size={13} />
                                     <span>{rv.review_mode === "pre_approval" ? "驳回" : "回滚"}</span>
@@ -821,6 +880,36 @@ export function MemoryView({
           )}
         </div>
       </div>
+      <ConfirmModal
+        open={confirmState !== null}
+        title={confirmState?.kind === "approve_all" ? "确认批量 Approve & Commit" : "确认回滚 / 驳回快照"}
+        danger={confirmState?.kind === "rollback"}
+        busy={busyReviewId !== null}
+        confirmLabel={confirmState?.kind === "approve_all" ? "确认批量提交" : "确认回滚"}
+        message={
+          confirmState?.kind === "approve_all" ? (
+            <>
+              即将批量提交 <strong>{pendingPostCommit.length}</strong> 条 Post-Commit 快照。
+              {pendingPreApproval.length > 0 && (
+                <> 队列中另有 <strong>{pendingPreApproval.length}</strong> 条 Pre-Approval（L3b 源码）项，将被自动排除，需逐条单独审阅。</>
+              )}
+            </>
+          ) : confirmState?.kind === "rollback" ? (
+            <>
+              确认回滚或驳回快照 <strong>#{confirmState.review.id} · {confirmState.review.title}</strong>？
+              系统将按基线快照恢复对应概念或策略配置。
+            </>
+          ) : null
+        }
+        onCancel={() => setConfirmState(null)}
+        onConfirm={() => {
+          if (confirmState?.kind === "approve_all") {
+            void handleApproveReview(null, true);
+          } else if (confirmState?.kind === "rollback") {
+            void handleRollbackReview(confirmState.review.id);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -30,8 +30,15 @@ import {
   AnimatedSidebarTrigger,
 } from "@/components/motion/animated-sidebar";
 import { LocaleProvider } from "@/lib/i18n";
-import { Button, IconButton, Modal, SearchField, Tag, ToastProvider, useToast } from "./ui";
-import { useApiResource, type FlywheelOverview, type MemoryOverview } from "./api";
+import { Button, IconButton, Modal, SearchField, Segments, Tag, ToastProvider, useToast } from "./ui";
+import {
+  useApiResource,
+  useGlobalFreshness,
+  type FlywheelOverview,
+  type MemoryOverview,
+  type TimeWindow,
+  type WikiTreeResponse,
+} from "./api";
 import { OverviewView } from "./OverviewView";
 import { CandidatesView } from "./CandidatesView";
 import { MemoryView } from "./MemoryView";
@@ -50,6 +57,48 @@ const NAV_ITEMS = [
 
 type ViewId = (typeof NAV_ITEMS)[number][0];
 
+interface ParsedHashRoute {
+  view: ViewId;
+  target: string;
+  seqKey?: string;
+  wikiPath?: string | null;
+  timeWindow: TimeWindow;
+}
+
+const VALID_VIEWS = new Set<string>(NAV_ITEMS.map(([k]) => k));
+const VALID_WINDOWS = new Set<string>(["6h", "24h", "72h", "all"]);
+
+function parseHashRoute(): ParsedHashRoute {
+  const fallback: ParsedHashRoute = { view: "workbench", target: "EGFR", timeWindow: "24h" };
+  if (typeof window === "undefined") return fallback;
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  if (!raw) return fallback;
+  const [pathPart, queryPart] = raw.split("?");
+  const segs = pathPart.split("/").filter(Boolean);
+  const qs = new URLSearchParams(queryPart || "");
+  const wParam = (qs.get("w") || "24h").toLowerCase();
+  const timeWindow: TimeWindow = VALID_WINDOWS.has(wParam) ? (wParam as TimeWindow) : "24h";
+  const view: ViewId = VALID_VIEWS.has(segs[0]) ? (segs[0] as ViewId) : "workbench";
+  const target = view === "target" && segs[1] ? decodeURIComponent(segs[1]).toUpperCase() : "EGFR";
+  const seqKey = view === "target" && segs[2] === "seq" && segs[3] ? decodeURIComponent(segs[3]) : undefined;
+  const wikiPath = view === "wiki" && qs.get("path") ? qs.get("path") : null;
+  return { view, target, seqKey, wikiPath, timeWindow };
+}
+
+function buildHashRoute(r: ParsedHashRoute): string {
+  const qs = new URLSearchParams();
+  if (r.timeWindow !== "24h") qs.set("w", r.timeWindow);
+  let path = `#/${r.view}`;
+  if (r.view === "target") {
+    path += `/${encodeURIComponent(r.target)}`;
+    if (r.seqKey) path += `/seq/${encodeURIComponent(r.seqKey)}`;
+  } else if (r.view === "wiki" && r.wikiPath) {
+    qs.set("path", r.wikiPath);
+  }
+  const qStr = qs.toString();
+  return qStr ? `${path}?${qStr}` : path;
+}
+
 const LOCALE_MESSAGES = {
   animatedSidebar: { label: "主导航", toggle: "展开或收起导航", close: "关闭导航" },
   combobox: { empty: "没有匹配结果", search: "搜索…" },
@@ -60,18 +109,52 @@ const LOCALE_MESSAGES = {
 
 function StudioShell() {
   const toast = useToast();
-  const [view, setView] = useState<ViewId>("workbench");
-  const [selectedTarget, setSelectedTarget] = useState("EGFR");
-  const [selectedCandidate, setSelectedCandidate] = useState<string | undefined>(undefined);
-  const [wikiPath, setWikiPath] = useState<string | null>(null);
+  const initRoute = useMemo(parseHashRoute, []);
+  const [view, setView] = useState<ViewId>(initRoute.view);
+  const [selectedTarget, setSelectedTarget] = useState(initRoute.target);
+  const [selectedCandidate, setSelectedCandidate] = useState<string | undefined>(initRoute.seqKey);
+  const [focusConceptId, setFocusConceptId] = useState<number | null>(null);
+  const [wikiPath, setWikiPath] = useState<string | null>(initRoute.wikiPath ?? null);
+  const [timeWindow, setTimeWindow] = useState<TimeWindow>(initRoute.timeWindow);
   const [epoch, setEpoch] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchCursor, setSearchCursor] = useState(0);
   const [sidebar, setSidebar] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
   const [mobile, setMobile] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
+  const freshness = useGlobalFreshness();
+
+  // Sync route state -> URL hash
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const nextHash = buildHashRoute({
+      view,
+      target: selectedTarget,
+      seqKey: selectedCandidate,
+      wikiPath,
+      timeWindow,
+    });
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, "", nextHash);
+    }
+  }, [view, selectedTarget, selectedCandidate, wikiPath, timeWindow]);
+
+  // Listen to browser Back/Forward hashchange
+  useEffect(() => {
+    const onHash = () => {
+      const r = parseHashRoute();
+      setView(r.view);
+      setSelectedTarget(r.target);
+      setSelectedCandidate(r.seqKey);
+      if (r.wikiPath !== undefined) setWikiPath(r.wikiPath);
+      setTimeWindow(r.timeWindow);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   const [dark, setDark] = useState<boolean>(() => {
     try {
@@ -105,6 +188,11 @@ function StudioShell() {
   );
   const { data: memData } = useApiResource<MemoryOverview>(
     searchOpen ? "/api/memory/overview" : null,
+    0,
+    epoch,
+  );
+  const { data: wikiTreeData } = useApiResource<WikiTreeResponse>(
+    searchOpen ? "/api/wiki/tree" : null,
     0,
     epoch,
   );
@@ -166,7 +254,7 @@ function StudioShell() {
         kind: "靶点",
         id: t.target_id,
         title: `${t.target_id} (${t.molecule_type})`,
-        sub: `${t.candidates} 候选 · 校准 ${t.calibrated_vram_gb ?? "—"}G · ${t.ctrl_ratio ? `${t.ctrl_ratio.toFixed(2)}× Ctrl` : "基线中"}`,
+        sub: `${t.unique_sequences ?? t.candidates} 唯一序列 · 校准 ${t.calibrated_vram_gb ?? "—"}G · ${t.ctrl_ratio ? `${t.ctrl_ratio.toFixed(2)}× Ctrl` : "基线中"}`,
         onPick: () => {
           setSearchOpen(false);
           handleSelectTarget(t.target_id);
@@ -182,11 +270,35 @@ function StudioShell() {
         sub: c.when_to_read,
         onPick: () => {
           setSearchOpen(false);
+          setFocusConceptId(c.id);
           setView("memory");
         },
       }));
-    return [...tHits, ...mHits];
-  }, [overview, memData, searchQuery]);
+    const wHits = (wikiTreeData?.notes || [])
+      .filter(
+        (n) =>
+          q &&
+          (n.path.toLowerCase().includes(q) ||
+            (n.title || "").toLowerCase().includes(q) ||
+            n.tags.some((t) => t.toLowerCase().includes(q))),
+      )
+      .slice(0, 5)
+      .map((n) => ({
+        kind: "Wiki",
+        id: `wiki-${n.path}`,
+        title: n.title || n.path,
+        sub: n.path,
+        onPick: () => {
+          setSearchOpen(false);
+          handleOpenWiki(n.path);
+        },
+      }));
+    return [...tHits, ...mHits, ...wHits];
+  }, [overview, memData, wikiTreeData, searchQuery]);
+
+  useEffect(() => {
+    setSearchCursor(0);
+  }, [searchQuery, searchOpen]);
 
   return (
     <AnimatedSidebarProvider
@@ -258,9 +370,9 @@ function StudioShell() {
               <PanelLeft size={18} />
             </AnimatedSidebarTrigger>
             <span className="ws-trigger-name" style={{ fontWeight: 600 }}>
-              changjiang_2026
+              {overview?.workspace_name || "protein_design"}
             </span>
-            <span className="ws-mode-chip is-preset">7 赛道基线</span>
+            <span className="ws-mode-chip is-preset">{overview?.targets?.length || 7} 赛道基线</span>
             <span>/</span>
             <strong>{activeTitle}</strong>
             {view === "target" && selectedTarget && (
@@ -289,11 +401,42 @@ function StudioShell() {
           </Button>
 
           <div className="actions">
+            <div className="fw-window-group" role="tablist" aria-label="全局时间窗口">
+              {(
+                [
+                  ["6h", "6h"],
+                  ["24h", "24h"],
+                  ["72h", "72h"],
+                  ["all", "全部"],
+                ] as const
+              ).map(([w, lbl]) => (
+                <button
+                  key={w}
+                  type="button"
+                  role="tab"
+                  aria-selected={timeWindow === w}
+                  className={"fw-window-pill" + (timeWindow === w ? " is-active" : "")}
+                  onClick={() => setTimeWindow(w)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
             {overview && (
-              <span className="topbar-seg-item" style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
+              <span
+                className="topbar-seg-item"
+                style={{ fontSize: 12, color: "var(--muted-foreground)" }}
+                title={
+                  freshness.ageSec != null
+                    ? `最近同步于 ${freshness.ageSec}s 前`
+                    : "正在同步"
+                }
+              >
                 <Activity size={13} />
                 <span className="mono">
-                  {overview.counts.candidates} 候选 · {overview.counts.predictions} 评价 · {overview.memory.active} 概念
+                  {overview.counts.unique_sequences ?? overview.counts.candidates} 序列 ·{" "}
+                  {overview.counts.predictions} 评 · {overview.memory.active}/{overview.memory.total} 概念
+                  {freshness.ageSec != null ? ` · ${freshness.ageSec}s前` : ""}
                 </span>
               </span>
             )}
@@ -319,10 +462,10 @@ function StudioShell() {
 
         <div className="main-scroll" ref={contentRef}>
           <main className="page-container">
-            {ovError && (
+            {(ovError || freshness.staleError) && (
               <div className="connection-note">
-                <Tag color="amber">仪表盘连接异常</Tag>
-                <span>{ovError}</span>
+                <Tag color="amber">{ovError ? "仪表盘连接异常" : "数据可能过期 (STALE)"}</Tag>
+                <span>{ovError || freshness.staleError}</span>
               </div>
             )}
 
@@ -331,6 +474,7 @@ function StudioShell() {
                 overview={overview}
                 loading={ovLoading}
                 epoch={epoch}
+                timeWindow={timeWindow}
                 onSelectTarget={handleSelectTarget}
                 onOpenMemory={() => setView("memory")}
                 onOpenCluster={() => setView("cluster")}
@@ -340,13 +484,25 @@ function StudioShell() {
               <CandidatesView
                 targets={overview?.targets || []}
                 selectedTarget={selectedTarget}
-                onChangeTarget={setSelectedTarget}
+                onChangeTarget={(tid) => {
+                  setSelectedTarget(tid);
+                  setSelectedCandidate(undefined);
+                }}
                 initialCandidateId={selectedCandidate}
+                onSelectSequenceKey={setSelectedCandidate}
+                timeWindow={timeWindow}
                 dark={dark}
                 epoch={epoch}
               />
             )}
-            {view === "memory" && <MemoryView dark={dark} epoch={epoch} onOpenWiki={handleOpenWiki} />}
+            {view === "memory" && (
+              <MemoryView
+                dark={dark}
+                epoch={epoch}
+                initialFocusConceptId={focusConceptId}
+                onOpenWiki={handleOpenWiki}
+              />
+            )}
             {view === "wiki" && (
               <WikiView
                 epoch={epoch}
@@ -357,6 +513,7 @@ function StudioShell() {
             {view === "cluster" && (
               <RsiComputeView
                 epoch={epoch}
+                timeWindow={timeWindow}
                 onOpenWiki={handleOpenWiki}
                 onOpenMemory={() => setView("memory")}
               />
@@ -364,19 +521,35 @@ function StudioShell() {
           </main>
         </div>
 
-        <Modal open={searchOpen} onClose={() => setSearchOpen(false)} title="快速跳转（⌘K / /）">
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <Modal open={searchOpen} onClose={() => setSearchOpen(false)} title="快速跳转（⌘K / ↑↓ 选定 / Enter 跳转）">
+          <div
+            style={{ display: "flex", flexDirection: "column", gap: 12 }}
+            onKeyDown={(e) => {
+              if (!quickHits.length) return;
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setSearchCursor((c) => (c + 1) % quickHits.length);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setSearchCursor((c) => (c - 1 + quickHits.length) % quickHits.length);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                quickHits[searchCursor]?.onPick();
+              }
+            }}
+          >
             <SearchField
               value={searchQuery}
               onChange={setSearchQuery}
-              placeholder="输入靶点名（如 EGFR、TFR1）或 Horon 概念名…"
+              placeholder="输入靶点名（如 EGFR）、Horon 概念名或 Wiki 标题…"
             />
             <div style={{ maxHeight: 340, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-              {quickHits.map((item) => (
+              {quickHits.map((item, idx) => (
                 <Button
                   key={item.id}
                   variant="ghost"
-                  className="list-action-row"
+                  className={"list-action-row" + (idx === searchCursor ? " is-active" : "")}
+                  onMouseEnter={() => setSearchCursor(idx)}
                   onClick={item.onPick}
                 >
                   <span>
@@ -385,7 +558,15 @@ function StudioShell() {
                   </span>
                   <Tag
                     status={item.kind === "Guard" ? "guard" : item.kind === "Sensor" ? "sensor" : undefined}
-                    color={item.kind === "Guard" ? "amber" : item.kind === "靶点" ? "blue" : "neutral"}
+                    color={
+                      item.kind === "Guard"
+                        ? "amber"
+                        : item.kind === "靶点"
+                          ? "blue"
+                          : item.kind === "Wiki"
+                            ? "green"
+                            : "neutral"
+                    }
                   >
                     {item.kind}
                   </Tag>

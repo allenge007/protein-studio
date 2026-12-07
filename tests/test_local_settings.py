@@ -93,6 +93,8 @@ def test_dashboard_settings_http_get_and_post(tmp_path: Path):
     t.start()
     try:
         base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(f"{base}/api/health", timeout=5) as hresp:
+            csrf_tok = json.loads(hresp.read().decode("utf-8"))["csrf_token"]
         with urllib.request.urlopen(f"{base}/api/settings", timeout=5) as resp:
             assert resp.status == 200
             initial = json.loads(resp.read().decode("utf-8"))
@@ -101,7 +103,7 @@ def test_dashboard_settings_http_get_and_post(tmp_path: Path):
         req = urllib.request.Request(
             f"{base}/api/settings",
             data=json.dumps({"worker_max_concurrent": 8, "worker_interval_sec": 12}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Studio-Token": csrf_tok},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -114,7 +116,7 @@ def test_dashboard_settings_http_get_and_post(tmp_path: Path):
         bad_req = urllib.request.Request(
             f"{base}/api/settings",
             data=json.dumps({"compute_hub_url": "ftp://bad"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-Studio-Token": csrf_tok},
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as exc_info:

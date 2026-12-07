@@ -1129,7 +1129,33 @@ export default function GalaxyView({
           });
         }
 
-        // 3. Living Constellation Nodes (role geometry + breathing halo + crisp labels)
+        // 3. Living Constellation Nodes (role geometry + breathing halo + collision-avoided labels)
+        type LabelBox = { x0: number; y0: number; x1: number; y1: number };
+        const placedBoxes: LabelBox[] = [];
+        const boxesOverlap = (a: LabelBox, b: LabelBox) =>
+          !(a.x1 < b.x0 || a.x0 > b.x1 || a.y1 < b.y0 || a.y0 > b.y1);
+        const tryPlaceBox = (box: LabelBox, force: boolean): boolean => {
+          if (!force && placedBoxes.some((b) => boxesOverlap(box, b))) return false;
+          placedBoxes.push(box);
+          return true;
+        };
+
+        // Draw orbs first, then sort labels by visual priority (focused/hovered > lit > high degree)
+        const pendingLabels: {
+          priority: number;
+          force: boolean;
+          posX: number;
+          posY: number;
+          r: number;
+          alpha: number;
+          lit: boolean;
+          isCenterFocal: boolean;
+          inOrbit: boolean;
+          hovered: boolean;
+          title: string;
+          summary?: string;
+        }[] = [];
+
         for (const n of nodes) {
           const pos = posMapRef.current.get(n.id);
           if (!pos) continue;
@@ -1231,35 +1257,99 @@ export default function GalaxyView({
           ctx.fillStyle = n.role === "sensor" ? ink : "#fff";
           ctx.fillText(`#${n.id}`, pos.x, pos.y);
 
-          // Crisp halo-stroked human-readable title + concise summary caption beneath orb
+          // Queue label for collision-aware second pass (keeps orb rendering clean and prevents text overlap)
           const showLabel = !isFocused || inOrbit || hovered || focusBlend < 0.45;
           if (showLabel) {
-            const fontSize = Math.max(10, (isCenterFocal ? 12.8 : 11.4) / Math.sqrt(cam.k));
             const titleBase = n.display_title || n.name;
             const rawLbl = n.recallScore != null ? `${titleBase} (${n.recallScore.toFixed(2)})` : titleBase;
-            const lbl = rawLbl.length > 18 ? `${rawLbl.slice(0, 17)}…` : rawLbl;
-            ctx.font = `${lit || isCenterFocal ? "650" : "550"} ${fontSize.toFixed(1)}px ${CANVAS_FONT}`;
-            ctx.textBaseline = "top";
-            ctx.lineWidth = 3.4 / cam.k;
-            ctx.strokeStyle = halo;
-            ctx.strokeText(lbl, pos.x, pos.y + r + 5 / cam.k);
-            ctx.fillStyle = isCenterFocal ? (isDark ? "#f4b29c" : "#8e3f34") : ink;
-            ctx.fillText(lbl, pos.x, pos.y + r + 5 / cam.k);
-
-            // Second line: concise readable summary for focused, orbital, hovered, or high-signal nodes
-            if (n.summary && (isCenterFocal || inOrbit || hovered || (lit && !isFocused && cam.k >= 0.72))) {
-              const subSize = Math.max(8.8, 9.6 / Math.sqrt(cam.k));
-              const subText = n.summary.length > 17 ? `${n.summary.slice(0, 16)}…` : n.summary;
-              ctx.font = `400 ${subSize.toFixed(1)}px ${CANVAS_FONT}`;
-              ctx.lineWidth = 2.8 / cam.k;
-              ctx.strokeStyle = halo;
-              const subY = pos.y + r + (5 + fontSize + 3.5) / cam.k;
-              ctx.strokeText(subText, pos.x, subY);
-              ctx.fillStyle = inkDim;
-              ctx.fillText(subText, pos.x, subY);
-            }
+            const prio =
+              (isCenterFocal ? 1000 : 0) +
+              (hovered ? 900 : 0) +
+              (selected ? 700 : 0) +
+              (inOrbit ? 400 : 0) +
+              (lit ? 200 : 0) +
+              n.degree * 5;
+            pendingLabels.push({
+              priority: prio,
+              force: isCenterFocal || hovered || selected,
+              posX: pos.x,
+              posY: pos.y,
+              r,
+              alpha: nodeAlpha,
+              lit,
+              isCenterFocal,
+              inOrbit,
+              hovered,
+              title: rawLbl,
+              summary: n.summary,
+            });
           }
 
+          ctx.restore();
+        }
+
+        // 4. Priority-sorted collision-avoiding label pass (using ctx.measureText)
+        pendingLabels.sort((a, b) => b.priority - a.priority);
+        const padX = 4 / cam.k;
+        const padY = 2.5 / cam.k;
+        for (const item of pendingLabels) {
+          const fontSize = Math.max(10, (item.isCenterFocal ? 12.8 : 11.4) / Math.sqrt(cam.k));
+          ctx.save();
+          ctx.globalAlpha = item.alpha;
+          ctx.font = `${item.lit || item.isCenterFocal ? "650" : "550"} ${fontSize.toFixed(1)}px ${CANVAS_FONT}`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          const maxTitlePx = 152 / Math.sqrt(cam.k);
+          let lbl = item.title;
+          while (lbl.length > 6 && ctx.measureText(lbl).width > maxTitlePx) {
+            lbl = `${lbl.slice(0, -2)}…`;
+          }
+          const lblW = ctx.measureText(lbl).width;
+          const lblY = item.posY + item.r + 5 / cam.k;
+          const lblH = fontSize / cam.k;
+          const titleBox: LabelBox = {
+            x0: item.posX - lblW / 2 - padX,
+            y0: lblY - padY,
+            x1: item.posX + lblW / 2 + padX,
+            y1: lblY + lblH + padY,
+          };
+          if (tryPlaceBox(titleBox, item.force)) {
+            ctx.lineWidth = 3.4 / cam.k;
+            ctx.strokeStyle = halo;
+            ctx.strokeText(lbl, item.posX, lblY);
+            ctx.fillStyle = item.isCenterFocal ? (isDark ? "#f4b29c" : "#8e3f34") : ink;
+            ctx.fillText(lbl, item.posX, lblY);
+
+            // Second line summary: only draw if it fits without colliding with any already-placed label
+            if (
+              item.summary &&
+              (item.isCenterFocal || item.inOrbit || item.hovered || (item.lit && !isFocused && cam.k >= 0.78))
+            ) {
+              const subSize = Math.max(8.8, 9.6 / Math.sqrt(cam.k));
+              ctx.font = `400 ${subSize.toFixed(1)}px ${CANVAS_FONT}`;
+              const maxSubPx = 148 / Math.sqrt(cam.k);
+              let subText = item.summary;
+              while (subText.length > 6 && ctx.measureText(subText).width > maxSubPx) {
+                subText = `${subText.slice(0, -2)}…`;
+              }
+              const subW = ctx.measureText(subText).width;
+              const subY = item.posY + item.r + (5 + fontSize + 3.5) / cam.k;
+              const subH = subSize / cam.k;
+              const subBox: LabelBox = {
+                x0: item.posX - subW / 2 - padX,
+                y0: subY - padY,
+                x1: item.posX + subW / 2 + padX,
+                y1: subY + subH + padY,
+              };
+              if (tryPlaceBox(subBox, item.hovered || item.isCenterFocal)) {
+                ctx.lineWidth = 2.8 / cam.k;
+                ctx.strokeStyle = halo;
+                ctx.strokeText(subText, item.posX, subY);
+                ctx.fillStyle = inkDim;
+                ctx.fillText(subText, item.posX, subY);
+              }
+            }
+          }
           ctx.restore();
         }
       }

@@ -124,21 +124,49 @@ def build_status_summary(
     targets = store.query_all(
         """
         SELECT t.target_id, t.molecule_type, t.calibrated_vram_gb, t.ctrl_ipsae_min,
-               (SELECT MAX(p.ipsae_min) FROM predictions p JOIN candidates c ON p.candidate_id=c.candidate_id WHERE c.target_id=t.target_id) AS best_single,
-               (SELECT MAX(mn) FROM (SELECT MIN(p.ipsae_min) AS mn, COUNT(*) AS ns FROM predictions p JOIN candidates c ON p.candidate_id=c.candidate_id WHERE c.target_id=t.target_id AND p.ipsae_min IS NOT NULL GROUP BY c.candidate_id HAVING ns>=3)) AS best_floor,
+               (SELECT MAX(p.ipsae_min) FROM predictions p JOIN candidates c ON p.candidate_id=c.candidate_id WHERE c.target_id=t.target_id AND c.t0_pass=1) AS best_single,
+               (SELECT MAX(mn) FROM (
+                    SELECT MIN(seed_val) AS mn, COUNT(*) AS ns
+                    FROM (
+                        SELECT c.seq_sha256, p.seed, MAX(p.ipsae_min) AS seed_val
+                        FROM predictions p
+                        JOIN candidates c ON p.candidate_id=c.candidate_id
+                        WHERE c.target_id=t.target_id AND c.t0_pass=1
+                          AND p.ipsae_min IS NOT NULL AND p.seed IN (42, 43, 44, 45, 46)
+                        GROUP BY c.seq_sha256, p.seed
+                    )
+                    GROUP BY seq_sha256
+                    HAVING ns >= 5
+               )) AS best_floor,
+               (SELECT MAX(mn) FROM (
+                    SELECT MIN(seed_val) AS mn, COUNT(*) AS ns
+                    FROM (
+                        SELECT c.seq_sha256, p.seed, MAX(p.ipsae_min) AS seed_val
+                        FROM predictions p
+                        JOIN candidates c ON p.candidate_id=c.candidate_id
+                        WHERE c.target_id=t.target_id AND c.t0_pass=1
+                          AND p.ipsae_min IS NOT NULL AND p.seed IN (42, 43, 44, 45, 46)
+                        GROUP BY c.seq_sha256, p.seed
+                    )
+                    GROUP BY seq_sha256
+                    HAVING ns >= 2 AND ns < 5
+               )) AS best_partial_floor,
                (SELECT COUNT(*) FROM arms a WHERE a.target_id=t.target_id AND a.status='ACTIVE') AS active_arms,
-               (SELECT COUNT(*) FROM candidates c WHERE c.target_id=t.target_id) AS candidates
-        FROM targets t ORDER BY COALESCE(best_floor, best_single, 0.0) DESC, t.target_id
+               (SELECT COUNT(*) FROM candidates c WHERE c.target_id=t.target_id) AS candidates,
+               (SELECT COUNT(DISTINCT c.seq_sha256) FROM candidates c WHERE c.target_id=t.target_id AND c.t0_pass=1) AS unique_sequences
+        FROM targets t ORDER BY COALESCE(best_floor, best_partial_floor, best_single, 0.0) DESC, t.target_id
         """
     )
     for t in targets:
-        best = t.get("best_floor") or t.get("best_single")
+        best = t.get("best_floor") or t.get("best_partial_floor") or t.get("best_single")
         ctrl = t.get("ctrl_ipsae_min")
         t["best_single"] = round(float(t["best_single"]), 4) if t.get("best_single") is not None else None
         t["best_floor"] = round(float(t["best_floor"]), 4) if t.get("best_floor") is not None else None
+        t["best_partial_floor"] = round(float(t["best_partial_floor"]), 4) if t.get("best_partial_floor") is not None else None
         t["ctrl_ratio"] = round(float(best) / float(ctrl), 3) if (best and ctrl) else None
     counts = {
         "candidates": store.query_all("SELECT COUNT(*) AS n FROM candidates")[0]["n"],
+        "unique_sequences": store.query_all("SELECT COUNT(*) AS n FROM (SELECT DISTINCT target_id, seq_sha256 FROM candidates WHERE t0_pass=1)")[0]["n"],
         "l0_keep": store.query_all("SELECT COUNT(*) AS n FROM candidates WHERE retention_tier='L0_KEEP'")[0]["n"],
         "predictions": store.query_all("SELECT COUNT(*) AS n FROM predictions")[0]["n"],
         "active_arms": store.query_all("SELECT COUNT(*) AS n FROM arms WHERE status='ACTIVE'")[0]["n"],
@@ -257,6 +285,14 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("gc", help="Enforce 4-tier disk quota (10 GB soft / 20 GB hard)")
 
+    bf = sub.add_parser("backfill-clusters", help="Idempotently backfill NULL cluster_id labels without erasing existing labels")
+    bf.add_argument("--batch-size", type=int, default=200)
+
+    ha = sub.add_parser("halt-arm", help="Safely halt new generation on an arm (optionally draining in-flight eval jobs)")
+    ha.add_argument("arm_id")
+    ha.add_argument("--drain", action="store_true", help="Keep arm ACTIVE with generation_halted=true until in-flight evals finish")
+    ha.add_argument("--reason", default="MANUAL_GENERATION_HALT")
+
     dash = sub.add_parser("dashboard", help="Serve lightweight read-only Flywheel + Memory dashboard")
     dash.add_argument("--host", default="127.0.0.1")
     dash.add_argument("--port", type=int, default=8765)
@@ -278,6 +314,28 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "mcp":
         from src.mcp_server import run_stdio_server
         run_stdio_server(project)
+        return
+
+    if args.cmd == "worker" and args.dry_run:
+        ro_store = FlywheelStore(db_path, read_only=True) if db_path.is_file() else None
+        if ro_store is None:
+            print(json.dumps({"dry_run": True, "error": f"Database not found: {db_path}"}, indent=2, ensure_ascii=False))
+            return
+        local_cfg = load_local_settings(project)
+        eff_max_concurrent = (
+            int(args.max_concurrent)
+            if args.max_concurrent is not None
+            else int(local_cfg["worker"]["max_concurrent"])
+        )
+        backend = build_compute_backend(project, ro_store)
+        runner = FlywheelRunner(
+            ro_store,
+            backend,
+            generator=None,
+            config=RunnerConfig(root_dir=root, max_concurrent=eff_max_concurrent),
+        )
+        res = runner.tick(dry_run=True)
+        print(json.dumps({"reconcile": {"skipped": True, "reason": "dry_run"}, "tick": res}, indent=2, ensure_ascii=False))
         return
 
     store = FlywheelStore(db_path)
@@ -302,6 +360,41 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "gc":
         print(json.dumps(enforce_disk_quota(root, store), indent=2, ensure_ascii=False))
+    elif args.cmd == "backfill-clusters":
+        from src.core.clustering import backfill_missing_cluster_ids
+
+        print(json.dumps(backfill_missing_cluster_ids(store, batch_size=args.batch_size), indent=2, ensure_ascii=False))
+    elif args.cmd == "halt-arm":
+        rows = store.query_all("SELECT * FROM arms WHERE arm_id=?", (args.arm_id,))
+        if not rows:
+            print(json.dumps({"ok": False, "error": f"Arm not found: {args.arm_id}"}, ensure_ascii=False))
+            return
+        arm = rows[0]
+        try:
+            recipe = json.loads(arm.get("recipe_json") or "{}")
+        except json.JSONDecodeError:
+            recipe = {}
+        recipe["generation_halted"] = True
+        recipe["halt_reason"] = str(args.reason)
+        updates: dict[str, Any] = {"recipe_json": json.dumps(recipe, ensure_ascii=False)}
+        if not args.drain:
+            recipe["converged_reason"] = str(args.reason)
+            updates["recipe_json"] = json.dumps(recipe, ensure_ascii=False)
+            updates["status"] = "CONVERGED"
+        with store.transaction() as db:
+            cur_a = db.execute("SELECT status, round_idx, target_id FROM arms WHERE arm_id=?", (args.arm_id,)).fetchone()
+            store.update_arm_locked(db, args.arm_id, **updates)
+            if not args.drain and cur_a is not None and str(cur_a["status"]).upper() == "ACTIVE":
+                store.record_rsi_event(
+                    layer="L3A_ONLINE",
+                    target_id=cur_a["target_id"],
+                    trigger_metric="manual_halt_arm",
+                    before={"arm_id": args.arm_id, "status": "ACTIVE", "round_idx": cur_a["round_idx"]},
+                    after={"arm_id": args.arm_id, "status": "CONVERGED", "reason": str(args.reason)},
+                    verification_status="APPLIED",
+                    db=db,
+                )
+        print(json.dumps({"ok": True, "arm_id": args.arm_id, "drain": bool(args.drain), "status": updates.get("status", arm["status"]), "reason": args.reason}, indent=2, ensure_ascii=False))
     elif args.cmd == "rsi":
         if args.action == "online":
             print(json.dumps(run_online_rsi_cycle(store, root_dir=root, memory_store=mem), indent=2, ensure_ascii=False))
@@ -442,11 +535,6 @@ def main(argv: list[str] | None = None) -> None:
             config=RunnerConfig(root_dir=root, max_concurrent=eff_max_concurrent),
         )
         reconcile = runner.reconcile_on_startup()
-        if args.dry_run:
-            res = runner.tick(dry_run=True)
-            print(json.dumps({"reconcile": reconcile, "tick": res}, indent=2, ensure_ascii=False))
-            return
-
         stop_flag = False
 
         def _stop(_sig, _frame):
@@ -474,7 +562,7 @@ def main(argv: list[str] | None = None) -> None:
                 break
             if not args.daemon:
                 rem_arms = store.query_all("SELECT 1 FROM arms WHERE status='ACTIVE' LIMIT 1")
-                rem_jobs = store.query_all("SELECT 1 FROM gpu_jobs WHERE status IN ('QUEUED','RUNNING') LIMIT 1")
+                rem_jobs = store.query_all("SELECT 1 FROM gpu_jobs WHERE status IN ('QUEUED','DISPATCHING','RUNNING') LIMIT 1")
                 if not rem_arms and not rem_jobs:
                     break
             sleep_left = max(1.0, float(eff_interval_sec))

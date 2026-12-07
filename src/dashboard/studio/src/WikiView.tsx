@@ -312,7 +312,14 @@ export function WikiView({
   const [newTitle, setNewTitle] = useState("");
   const [newSection, setNewSection] = useState("");
   const [newContent, setNewContent] = useState("");
+  const [writeMode, setWriteMode] = useState<"append" | "overwrite">("append");
+  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+
+  const existingNoteMatch = useMemo(() => {
+    const norm = newPath.trim().replace(/^\/+/, "").toLowerCase();
+    return (tree?.notes || []).find((n) => n.path.toLowerCase() === norm) || null;
+  }, [tree, newPath]);
 
   useEffect(() => {
     if (initialPath) setSelectedPath(initialPath);
@@ -333,10 +340,18 @@ export function WikiView({
     setActiveHeadingId(null);
   }, [selectedPath]);
 
-  const { data: noteData, loading: noteLoading } = useApiResource<WikiNoteResponse>(
+  const {
+    data: noteData,
+    loading: noteLoading,
+    error: noteError,
+    errorStatus: noteErrorStatus,
+    errorRetryable: noteErrorRetryable,
+    refresh: refreshNote,
+  } = useApiResource<WikiNoteResponse>(
     selectedPath ? `/api/wiki/note?path=${encodeURIComponent(selectedPath)}` : null,
     0,
     epoch + localEpoch,
+    { revalidateOnMount: true },
   );
 
   const filteredNotes = useMemo(() => {
@@ -415,30 +430,37 @@ export function WikiView({
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPath.trim() || !newContent.trim()) return;
+    const willAppend = Boolean(newSection.trim()) || (Boolean(existingNoteMatch) && writeMode === "append");
+    if (existingNoteMatch && !willAppend && !confirmOverwrite) {
+      toast("该笔记已存在，请勾选确认整页覆盖或改选追加模式", true);
+      return;
+    }
     setSavingNote(true);
     try {
       const res = await postJson<{ ok: boolean; note: WikiNoteResponse["note"] }>("/api/wiki/write", {
         path: newPath.trim(),
         title: newTitle.trim() || undefined,
         section: newSection.trim() || undefined,
-        append: Boolean(newSection.trim()),
+        append: willAppend,
         content: newContent,
       });
       setComposeOpen(false);
       setNewContent("");
       setNewSection("");
+      setConfirmOverwrite(false);
       setSelectedPath(res.note.path);
       setLocalEpoch((n) => n + 1);
       toast(`已写入并增量索引 ${res.note.path}`);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "写入笔记失败");
+      toast(err instanceof Error ? err.message : "写入笔记失败", true);
     } finally {
       setSavingNote(false);
     }
   };
 
-  const activeNote = noteData?.note;
-  const activeLinks = noteData?.links;
+  const isNoteNotFound = noteErrorStatus === 404;
+  const activeNote = isNoteNotFound ? undefined : noteData?.note;
+  const activeLinks = isNoteNotFound ? undefined : noteData?.links;
 
   const processedMarkdown = useMemo(
     () => (activeNote ? preprocessObsidianWikilinks(activeNote.content) : ""),
@@ -495,7 +517,7 @@ export function WikiView({
           type="button"
           className={"wiki-tree-item" + (active ? " is-active" : "")}
           style={{ paddingLeft: depth === 0 ? 10 : 8 }}
-          onClick={() => setSelectedPath(n.path)}
+          onClick={() => (selectedPath === n.path ? refreshNote() : setSelectedPath(n.path))}
           title={n.path}
         >
           <FileText size={13} className="wiki-file-ico" />
@@ -702,9 +724,34 @@ export function WikiView({
           {noteLoading && !activeNote ? (
             <Empty loading>正在加载笔记…</Empty>
           ) : !activeNote ? (
-            <Empty>未找到该笔记</Empty>
+            noteError && noteErrorStatus !== 404 ? (
+              <div className="empty">
+                <Empty>
+                  {noteErrorStatus === 409 || noteErrorRetryable
+                    ? "笔记正在同步更新，请点击重试"
+                    : `加载笔记失败：${noteError}`}
+                </Empty>
+                <Button variant="outline" size="sm" onClick={refreshNote}>
+                  重试加载
+                </Button>
+              </div>
+            ) : (
+              <Empty>未找到该笔记</Empty>
+            )
           ) : (
             <>
+              {noteError && noteErrorStatus !== 404 && (
+                <div className="banner-warn" role="alert" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", marginBottom: "0.75rem" }}>
+                  <span>
+                    {noteErrorStatus === 409 || noteErrorRetryable
+                      ? "笔记同步校验冲突（HTTP 409），当前显示的是旧缓存内容"
+                      : `刷新笔记失败：${noteError}`}
+                  </span>
+                  <Button variant="outline" size="sm" onClick={refreshNote}>
+                    重试加载
+                  </Button>
+                </div>
+              )}
               {(activeNote.tags.length > 0 || activeNote.horon_refs.length > 0) && (
                 <div className="wiki-meta-strip">
                   {activeNote.tags.map((t) => (
@@ -893,10 +940,53 @@ export function WikiView({
               type="text"
               className="mono"
               value={newPath}
-              onChange={(e) => setNewPath(e.target.value)}
+              onChange={(e) => {
+                setNewPath(e.target.value);
+                setConfirmOverwrite(false);
+              }}
               required
             />
           </label>
+          {existingNoteMatch && !newSection.trim() && (
+            <div className="studio-settings-err" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span>
+                检测到已有笔记 <strong className="mono">{existingNoteMatch.path}</strong>（{existingNoteMatch.line_count} 行）：
+              </span>
+              <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name="wiki-write-mode"
+                    checked={writeMode === "append"}
+                    onChange={() => {
+                      setWriteMode("append");
+                      setConfirmOverwrite(false);
+                    }}
+                  />
+                  <span>追加到末尾（推荐）</span>
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                  <input
+                    type="radio"
+                    name="wiki-write-mode"
+                    checked={writeMode === "overwrite"}
+                    onChange={() => setWriteMode("overwrite")}
+                  />
+                  <span>整页覆盖</span>
+                </label>
+                {writeMode === "overwrite" && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={confirmOverwrite}
+                      onChange={(e) => setConfirmOverwrite(e.target.checked)}
+                    />
+                    <span>我确认覆盖原内容</span>
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
           <div className="studio-settings-row2">
             <label className="studio-settings-field">
               <span>笔记标题（新建时）</span>

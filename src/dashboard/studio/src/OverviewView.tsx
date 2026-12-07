@@ -4,28 +4,37 @@ import {
   ArrowUpRight,
   Bot,
   BrainCircuit,
+  ChevronDown,
   ChevronRight,
   Cpu,
   Expand,
   HardDrive,
+  HelpCircle,
   Minus,
   Plus,
   ShieldCheck,
   Sparkles,
-  Target,
 } from "lucide-react";
+import { Sparkline } from "@/components/charts/sparkline";
 import { Button, Choice, Empty, IconButton, Panel, Segments, Tag } from "./ui";
 import {
   useApiResource,
+  type ChangesPayload,
   type ClusterSnapshot,
   type EliteRow,
+  type EngineScorecard,
   type FlywheelArm,
   type FlywheelOverview,
   type MemoryOverview,
+  type ProgressPayload,
+  type StrategyPolicy,
   type TargetSummary,
+  type TimeWindow,
 } from "./api";
-import { fmtScore, fmtTime, shortJobKind, tone } from "./domain";
+import { fmtDelta, fmtRelativeAgo, fmtScore, fmtTime, middleEllipsis, shortJobKind, tone } from "./domain";
 import { TopologyLinks, type TargetActivity } from "./TopologyLinks";
+import { TargetCard } from "./components/TargetCard";
+import { RecentChangesFeed } from "./components/RecentChangesFeed";
 
 function isRefereeEvalJob(kind?: string | null): boolean {
   const k = String(kind || "").toUpperCase();
@@ -36,6 +45,7 @@ export function OverviewView({
   overview,
   loading,
   epoch,
+  timeWindow = "24h",
   onSelectTarget,
   onOpenMemory,
   onOpenCluster,
@@ -43,6 +53,7 @@ export function OverviewView({
   overview: FlywheelOverview | null;
   loading: boolean;
   epoch: number;
+  timeWindow?: TimeWindow;
   onSelectTarget: (targetId: string, candidateId?: string) => void;
   onOpenMemory: () => void;
   onOpenCluster: () => void;
@@ -53,6 +64,8 @@ export function OverviewView({
   const [zoom, setZoom] = useState(1);
   const [expanded, setExpanded] = useState(false);
   const [eliteTarget, setEliteTarget] = useState("EGFR");
+  const [showAllElites, setShowAllElites] = useState(false);
+  const [showArchTip, setShowArchTip] = useState(false);
   const [expandedJob, setExpandedJob] = useState<string | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
 
@@ -77,6 +90,29 @@ export function OverviewView({
   const { data: armsData } = useApiResource<{ arms: FlywheelArm[] }>("/api/flywheel/arms", 15000, epoch);
   const { data: clusterData } = useApiResource<ClusterSnapshot>("/api/flywheel/cluster", 20000, epoch);
   const { data: memData } = useApiResource<MemoryOverview>("/api/memory/overview", 20000, epoch);
+  const { data: policyData } = useApiResource<{ policy: StrategyPolicy; engines: EngineScorecard[] }>(
+    "/api/evolution/policy",
+    20000,
+    epoch,
+  );
+  const { data: progData } = useApiResource<ProgressPayload>(
+    `/api/flywheel/progress?window=${timeWindow}`,
+    20000,
+    epoch,
+  );
+  const { data: changesData, loading: changesLoading } = useApiResource<ChangesPayload>(
+    `/api/flywheel/changes?window=${timeWindow}&limit=25`,
+    20000,
+    epoch,
+  );
+
+  const progByTarget = useMemo(() => {
+    const m = new Map<string, ProgressPayload["targets"][number]>();
+    for (const row of progData?.targets || []) m.set(row.target_id, row);
+    return m;
+  }, [progData]);
+
+  const engineCount = policyData?.engines?.length;
 
   const realGpus = useMemo(() => {
     const raw = clusterData?.gpus || [];
@@ -106,29 +142,47 @@ export function OverviewView({
         hasL0: (t.l0_count ?? t.with_cif ?? 0) > 0,
       };
     }
-    for (const j of overview?.recent_jobs || []) {
-      const slot = map[j.target_id];
-      const isEval = isRefereeEvalJob(j.kind);
-      if (j.status === "RUNNING") {
-        if (isEval) totals.evalRunning += 1;
-        else totals.genRunning += 1;
-        if (slot) {
-          slot.runningJobs += 1;
-          if (isEval) slot.evalRunning += 1;
-          else slot.genRunning += 1;
-        }
-      } else if (j.status === "QUEUED") {
-        if (isEval) totals.evalQueued += 1;
-        else totals.genQueued += 1;
-        if (slot) {
-          slot.queuedJobs += 1;
-          if (isEval) slot.evalQueued += 1;
-          else slot.genQueued += 1;
+    const stageData = overview?.active_jobs_by_stage;
+    if (stageData) {
+      totals.genRunning = stageData.by_stage.generation.running;
+      totals.genQueued = stageData.by_stage.generation.queued;
+      totals.evalRunning = stageData.by_stage.referee_eval.running;
+      totals.evalQueued = stageData.by_stage.referee_eval.queued;
+      for (const [tid, ts] of Object.entries(stageData.by_target || {})) {
+        const slot = map[tid];
+        if (!slot) continue;
+        slot.runningJobs = ts.running;
+        slot.queuedJobs = ts.queued;
+        slot.genRunning = ts.generation.running;
+        slot.genQueued = ts.generation.queued;
+        slot.evalRunning = ts.referee_eval.running;
+        slot.evalQueued = ts.referee_eval.queued;
+      }
+    } else {
+      for (const j of overview?.recent_jobs || []) {
+        const slot = map[j.target_id];
+        const isEval = isRefereeEvalJob(j.kind);
+        if (j.status === "RUNNING") {
+          if (isEval) totals.evalRunning += 1;
+          else totals.genRunning += 1;
+          if (slot) {
+            slot.runningJobs += 1;
+            if (isEval) slot.evalRunning += 1;
+            else slot.genRunning += 1;
+          }
+        } else if (j.status === "QUEUED") {
+          if (isEval) totals.evalQueued += 1;
+          else totals.genQueued += 1;
+          if (slot) {
+            slot.queuedJobs += 1;
+            if (isEval) slot.evalQueued += 1;
+            else slot.genQueued += 1;
+          }
         }
       }
     }
     return { targetActivity: map, computeTotals: totals };
-  }, [targets, overview?.recent_jobs, memData]);
+  }, [targets, overview?.active_jobs_by_stage, overview?.recent_jobs, memData]);
 
   if (loading && !overview) {
     return (
@@ -148,9 +202,9 @@ export function OverviewView({
   const c = overview.counts;
   const m = overview.memory;
   const tiers = overview.storage_tiers;
-  const totalGb = Number(overview.disk_hold?.disk_used_gb ?? ((tiers?.total_root_mb || 0) / 1024));
+  const usedMb = tiers ? tiers.total_root_mb : overview.storage_mb;
   const hardGb = Number(tiers?.hard_gb || 20);
-  const storagePct = Math.min(100, Math.max(2, Math.round((totalGb / hardGb) * 100)));
+  const storagePct = Math.min(100, Math.max(2, Math.round((usedMb / (hardGb * 1024)) * 100)));
 
   const freeGpus = realGpus.filter((g) => !g.disk_hold && g.status === "FREE").length;
   const partialGpus = realGpus.filter((g) => !g.disk_hold && g.status === "PARTIAL").length;
@@ -159,16 +213,29 @@ export function OverviewView({
     ? Math.round((realGpus.filter((g) => g.status === "BUSY").length / realGpus.length) * 100)
     : 0;
 
+  const progSummary = progData?.summary;
+  const progressRows = progData?.targets || [];
+  const totalRunning = overview.active_jobs_by_stage?.total.running ?? c.running_jobs;
+  const totalQueued = overview.active_jobs_by_stage?.total.queued ?? c.queued_jobs;
+
   return (
     <>
       <div className="page-heading">
         <div>
           <div className="eyebrow">PROTEIN STUDIO · AUTONOMOUS RESEARCH</div>
-          <h1>自主蛋白质设计工作台</h1>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <h1>自主蛋白质设计工作台</h1>
+            <IconButton
+              label="查看不可篡改客观裁判与系统架构说明"
+              onClick={() => setShowArchTip((v) => !v)}
+            >
+              <HelpCircle size={16} />
+            </IconButton>
+          </div>
           <p>
             {targets.length} 个竞赛赛道
             <span className="dot-sep">·</span>
-            Pi 原生 MCP 驱动 · 双引擎闭环 · Horon+SAG2(JEV) 记忆 · 可验证 L3a/L3b RSI
+            窗口 {timeWindow} 进展监控 · 官方 ESMFold2 (fp32 + full_msa) 裁判锁定 · Horon+SAG2(JEV)
           </p>
         </div>
         <div className="actions">
@@ -186,29 +253,122 @@ export function OverviewView({
         </div>
       </div>
 
-      <div className="objective">
-        <Target size={18} />
-        <p>
-          以官方 ESMFold2 (fp32 + full_msa + Type==asym ipSAE_min) 为不可篡改客观裁判，通过主轨 RFD4 Partial Diffusion + ProteinMPNN 与辅轨 PAE 6-位点 CDR 演化双引擎闭环，配合 Horon 可执行守卫与 SAG2-JEV 联想召回持续拉升七赛道 Floor。
-        </p>
-        <div className="actions">
+      {showArchTip && (
+        <div className="objective">
+          <ShieldCheck size={17} />
+          <p>
+            以官方 ESMFold2 (fp32 + full_msa + Type==asym ipSAE_min) 为不可篡改客观裁判，通过主轨 RFD4 Partial Diffusion + ProteinMPNN 与辅轨 PAE 6-位点 CDR 演化双引擎闭环，配合 Horon 可执行守卫与 SAG2-JEV 联想召回持续拉升七赛道 5-seed Floor。
+          </p>
           <Tag color="green">裁判已锁定</Tag>
         </div>
-      </div>
+      )}
 
-      {/* 4 Telemetry KPI Cards */}
+      {/* 7-Track Live Progress Strip (Answers: Are metrics improving recently? Which track stalled?) */}
+      <Panel
+        title={`七赛道进展条 · 窗口 ${timeWindow}`}
+        subtitle={`按唯一序列 5-seed 官方 Floor 追踪窗口增益与平稳状态（噪声带 ±${progData?.noise_band ?? 0.008}，点击任意行进入靶点工作台）`}
+        action={
+          progSummary && (
+            <div className="actions mono" style={{ fontSize: 12 }}>
+              <Tag color={progSummary.breakthrough_targets.length > 0 ? "green" : "neutral"}>
+                显著提升 {progSummary.breakthrough_targets.length} 赛道
+              </Tag>
+              {progSummary.stalled_targets.length > 0 && (
+                <Tag color="amber">停滞 {progSummary.stalled_targets.length}</Tag>
+              )}
+              <span className="fw-muted">
+                +{progSummary.window_evals} 评 · +{progSummary.new_verified_5seed} 条 5s
+              </span>
+            </div>
+          )
+        }
+      >
+        {progressRows.length === 0 ? (
+          <Empty loading={!progData}>正在汇总各赛道近期 5-seed Floor 进展…</Empty>
+        ) : (
+          <div className="fw-progress-strip" role="list">
+            {progressRows.map((row) => {
+              const isUp = typeof row.delta === "number" && row.delta > row.noise_band;
+              const isClimb = typeof row.delta === "number" && row.delta > 1e-6 && !isUp;
+              const stairSeries = (row.window_staircase?.length ? row.window_staircase : row.staircase || []).map(
+                (p) => p.floor,
+              );
+              return (
+                <button
+                  key={row.target_id}
+                  type="button"
+                  role="listitem"
+                  className="fw-progress-row"
+                  onClick={() => onSelectTarget(row.target_id)}
+                >
+                  <span className="fw-pr-target">
+                    <strong>{row.target_id}</strong>
+                    <span className="mini-chip">{row.molecule_type}</span>
+                  </span>
+                  <span className="fw-pr-floor mono">
+                    <strong>{fmtScore(row.best_floor_now)}</strong>
+                    <small className="fw-muted">
+                      {row.ctrl_ipsae_min && row.best_floor_now
+                        ? `${(row.best_floor_now / row.ctrl_ipsae_min).toFixed(2)}×`
+                        : "—"}
+                    </small>
+                  </span>
+                  <span
+                    className={
+                      "fw-delta-pill mono" +
+                      (isUp ? " is-up" : isClimb ? " is-climb" : " is-flat")
+                    }
+                  >
+                    {isUp || isClimb ? `▲ ${fmtDelta(row.delta)}` : fmtDelta(row.delta)}
+                  </span>
+                  <span className="fw-pr-spark">
+                    {stairSeries.length >= 2 ? (
+                      <Sparkline
+                        data={stairSeries}
+                        label={`${row.target_id} Floor`}
+                        height={22}
+                        color={isUp ? "var(--success)" : "var(--primary)"}
+                        variant="line"
+                      />
+                    ) : (
+                      <span className="mono fw-muted" style={{ fontSize: 11 }}>—</span>
+                    )}
+                  </span>
+                  <span className="fw-pr-time mono">
+                    {row.last_improvement_at ? `刷新 ${fmtRelativeAgo(row.last_improvement_at)}` : "暂无 5s 刷新"}
+                  </span>
+                  <span className="fw-pr-counts mono">
+                    +{row.new_verified_5seed} 5s · {row.window_evals} 评
+                  </span>
+                  <span className="fw-pr-status">
+                    <Tag status={row.status} />
+                    <ChevronRight size={13} className="fw-muted" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
+
+      {/* 4 Telemetry KPI Cards (with Window Deltas & Consistent Counters) */}
       <section className="fw-kpi-grid" aria-label="系统核心遥测">
         <Panel className="fw-kpi-card">
           <div className="fw-kpi-head">
-            <span>L0 资产与官方评价</span>
+            <span>唯一序列与官方评价</span>
             <ShieldCheck size={16} />
           </div>
           <div className="fw-kpi-val mono">
-            {c.l0_keep} <small>/ {c.candidates} 种子候选</small>
+            {c.unique_sequences ?? c.candidates} <small>唯一序列 · {c.l0_keep} L0</small>
           </div>
           <div className="fw-kpi-meta">
-            <span>{c.predictions} 次 ESMFold2 评价</span>
-            <span>{c.active_arms} 个活跃研究臂</span>
+            <span>
+              {c.predictions} 评
+              {progSummary ? ` (+${progSummary.window_evals}/${timeWindow})` : ""}
+            </span>
+            <span>
+              {progSummary ? `+${progSummary.new_verified_5seed} 条 5s` : `${c.active_arms} 活跃臂`}
+            </span>
           </div>
         </Panel>
 
@@ -218,7 +378,7 @@ export function OverviewView({
             <Cpu size={16} />
           </div>
           <div className="fw-kpi-val mono">
-            {c.running_jobs}R · {c.queued_jobs}Q
+            {totalRunning}R · {totalQueued}Q
             <small> / 完成 {c.succeeded_jobs}</small>
           </div>
           <div className="fw-kpi-meta">
@@ -234,17 +394,19 @@ export function OverviewView({
         <Panel className="fw-kpi-card">
           <div className="fw-kpi-head">
             <span>四级存储与磁盘熔断</span>
-            <HardDrive size={16} />
+            <Tag color={overview.disk_hold?.active ? "red" : "green"}>
+              {overview.disk_hold?.active ? "DISK_HOLD" : "健康 OK"}
+            </Tag>
           </div>
           <div className="fw-storage-widget">
             <div className="fw-storage-top">
               <span className="mono" style={{ whiteSpace: "nowrap" }}>
-                {tiers ? `${tiers.total_root_mb.toFixed(1)} MB` : `${overview.storage_mb} MB`}
-                <small> / {hardGb}G</small>
+                {usedMb.toFixed(1)} MB
+                <small> / {hardGb} GB</small>
               </span>
-              <Tag color={overview.disk_hold?.active ? "red" : "green"}>
-                {overview.disk_hold?.active ? "DISK_HOLD" : "存储健康 OK"}
-              </Tag>
+              <span className="mono fw-muted" style={{ fontSize: 11 }}>
+                {storagePct}%
+              </span>
             </div>
             <div className="fw-meter" title={`软 GC ${tiers?.soft_gb ?? 10} GB · 硬熔断 ${hardGb} GB`}>
               <i style={{ width: `${storagePct}%` }} />
@@ -263,7 +425,7 @@ export function OverviewView({
             <Activity size={16} />
           </div>
           <div className="fw-kpi-val mono">
-            {m.active} <small>概念 · {m.transition_edges} 联想边</small>
+            {m.active} <small>/ {m.total} 概念 · {m.transition_edges} 边</small>
           </div>
           <div className="fw-kpi-meta">
             <span>{m.active_guards} Guard · {m.active_sensors} Sensor</span>
@@ -325,68 +487,76 @@ export function OverviewView({
               />
 
               {/* Column 1: Control Plane & Cognition */}
-              <div className="topology-column">
+              <div className="topology-column control-column">
                 <div className="column-label">
-                  控制面与认知核心<span>Pi 内核 · Horon · 6 引擎</span>
+                  控制面与认知核心<span>Pi · Horon{engineCount ? ` · ${engineCount} 引擎` : ""}</span>
                 </div>
 
-                <div className="topology-node-shell is-active">
-                  <button type="button" className="topology-agent" onClick={() => setFocusedTarget("")}>
-                    <span className="node-icon"><Bot size={18} /></span>
-                    <span className="topo-node-copy">
-                      <strong>Pi 主脑 &amp; MCP</strong>
-                      <small className="mono">13 Tools · 5 Skills</small>
-                    </span>
-                    <i className="enabled-dot" />
-                    <ChevronRight size={14} className="card-affordance" />
-                  </button>
-                  <span className="topo-port out active" data-port-out="pi" />
-                </div>
+                <div className="topo-col-body">
+                  <div className="topology-node-shell is-active">
+                    <button type="button" className="topology-agent" onClick={() => setFocusedTarget("")}>
+                      <span className="node-icon"><Bot size={18} /></span>
+                      <span className="topo-node-copy">
+                        <strong>Pi 主脑 &amp; MCP</strong>
+                        <small className="mono">
+                          {c.active_arms > 0 ? `${c.active_arms} 活跃臂调度中` : "事件驱动待命"}
+                        </small>
+                      </span>
+                      <ChevronRight size={14} className="card-affordance" />
+                    </button>
+                    <span className={"topo-port out " + (focusedTarget ? "active" : "")} data-port-out="pi" />
+                  </div>
 
-                <div className="topology-node-shell is-active">
-                  <button type="button" className="topology-agent" onClick={onOpenMemory}>
-                    <span className="node-icon"><BrainCircuit size={18} /></span>
-                    <span className="topo-node-copy">
-                      <strong>Horon 神经记忆</strong>
-                      <small className="mono">
-                        {m.active} 概念 · {m.active_guards}G/{m.active_triggers ?? 0}T
-                      </small>
-                    </span>
-                    <i className="enabled-dot" />
-                    <ChevronRight size={14} className="card-affordance" />
-                  </button>
-                  <span className="topo-port out active" data-port-out="memory" />
-                </div>
+                  <div className="topology-node-shell is-active">
+                    <button type="button" className="topology-agent" onClick={onOpenMemory}>
+                      <span className="node-icon"><BrainCircuit size={18} /></span>
+                      <span className="topo-node-copy">
+                        <strong>Horon 神经记忆</strong>
+                        <small className="mono">
+                          {m.active}/{m.total} 概念 · {m.active_guards}G/{m.active_triggers ?? 0}T
+                        </small>
+                      </span>
+                      <ChevronRight size={14} className="card-affordance" />
+                    </button>
+                    <span
+                      className={
+                        "topo-port out " +
+                        (Object.values(targetActivity).some((a) => a.hasGuard) ? "waiting" : "")
+                      }
+                      data-port-out="memory"
+                    />
+                  </div>
 
-                <div className={"topology-node-shell " + (c.running_jobs > 0 || c.queued_jobs > 0 ? "is-active" : "")}>
-                  <button type="button" className="topology-agent" onClick={onOpenCluster}>
-                    <span className="node-icon"><Cpu size={18} /></span>
-                    <span className="topo-node-copy">
-                      <strong>0-LLM 飞轮 Worker</strong>
-                      <small className="mono">
-                        {c.running_jobs}R · {c.queued_jobs}Q 排队
-                      </small>
-                    </span>
-                    <i className={c.running_jobs > 0 ? "pulse-dot" : c.queued_jobs > 0 ? "enabled-dot" : "quiet-dot"} />
-                    <ChevronRight size={14} className="card-affordance" />
-                  </button>
-                  <span
-                    className={"topo-port out " + (c.running_jobs > 0 ? "active" : c.queued_jobs > 0 ? "waiting" : "")}
-                    data-port-out="worker"
-                  />
-                </div>
+                  <div className={"topology-node-shell " + (totalRunning > 0 || totalQueued > 0 ? "is-active" : "")}>
+                    <button type="button" className="topology-agent" onClick={onOpenCluster}>
+                      <span className="node-icon"><Cpu size={18} /></span>
+                      <span className="topo-node-copy">
+                        <strong>0-LLM Worker</strong>
+                        <small className="mono">
+                          {totalRunning}R · {totalQueued}Q 排队
+                        </small>
+                      </span>
+                      <ChevronRight size={14} className="card-affordance" />
+                    </button>
+                    <span
+                      className={"topo-port out " + (totalRunning > 0 ? "active" : totalQueued > 0 ? "waiting" : "")}
+                      data-port-out="worker"
+                    />
+                  </div>
 
-                <div className={"topology-node-shell " + (c.active_arms > 0 ? "is-active" : "")}>
-                  <button type="button" className="topology-agent" onClick={onOpenCluster}>
-                    <span className="node-icon"><Sparkles size={18} /></span>
-                    <span className="topo-node-copy">
-                      <strong>多引擎与 E1–E3 RSI</strong>
-                      <small className="mono">{c.active_arms} 活跃臂 · 6 引擎</small>
-                    </span>
-                    <i className={c.active_arms > 0 ? "enabled-dot" : "quiet-dot"} />
-                    <ChevronRight size={14} className="card-affordance" />
-                  </button>
-                  <span className={"topo-port out " + (c.active_arms > 0 ? "active" : "")} data-port-out="flywheel" />
+                  <div className={"topology-node-shell " + (c.active_arms > 0 ? "is-active" : "")}>
+                    <button type="button" className="topology-agent" onClick={onOpenCluster}>
+                      <span className="node-icon"><Sparkles size={18} /></span>
+                      <span className="topo-node-copy">
+                        <strong>多引擎 E1–E3 RSI</strong>
+                        <small className="mono">
+                          {c.active_arms} 活跃臂{engineCount ? ` · ${engineCount} 引擎` : ""}
+                        </small>
+                      </span>
+                      <ChevronRight size={14} className="card-affordance" />
+                    </button>
+                    <span className={"topo-port out " + (c.active_arms > 0 ? "active" : "")} data-port-out="flywheel" />
+                  </div>
                 </div>
               </div>
 
@@ -395,95 +565,102 @@ export function OverviewView({
                 <div className="column-label">
                   靶点工作流<span>骨架探索 · CDR 进化 · 官方复核 · L0 留存</span>
                 </div>
-                {targets.map((t: TargetSummary) => {
-                  const tid = t.target_id;
-                  const act = targetActivity[tid] || { activeArms: 0, runningJobs: 0, queuedJobs: 0 };
-                  const isFocused = focusedTarget === tid;
-                  const isDimmed = Boolean(focusedTarget && !isFocused);
-                  const stateTone = act.runningJobs > 0 ? "running" : act.queuedJobs > 0 ? "waiting" : "idle";
-                  const bestVal = t.best_floor ?? t.best_single;
-                  const targetArms = (armsData?.arms || []).filter((a) => a.target_id === tid);
+                <div className="topo-col-body">
+                  {targets.map((t: TargetSummary) => {
+                    const tid = t.target_id;
+                    const act = targetActivity[tid] || { activeArms: 0, runningJobs: 0, queuedJobs: 0 };
+                    const isFocused = focusedTarget === tid;
+                    const isDimmed = Boolean(focusedTarget && !isFocused);
+                    const stateTone = act.runningJobs > 0 ? "running" : act.queuedJobs > 0 ? "waiting" : "idle";
+                    const bestVal = t.best_floor ?? t.best_single;
+                    const tProg = progByTarget.get(tid);
+                    const activeTargetArms = (armsData?.arms || []).filter(
+                      (a) => a.target_id === tid && (a.status === "ACTIVE" || a.status === "PAUSED"),
+                    );
+                    const hasGain = tProg?.delta != null && tProg.delta > (tProg.noise_band || 0.008);
 
-                  return (
-                    <div
-                      key={tid}
-                      data-target-node={tid}
-                      className={
-                        "target-node " +
-                        (act.runningJobs > 0 ? "is-running " : "") +
-                        (act.runningJobs === 0 && act.queuedJobs > 0 ? "is-waiting " : "") +
-                        (isFocused ? "is-focused " : "") +
-                        (isDimmed ? "is-compact" : "")
-                      }
-                    >
-                      <span className={`topo-port in ${stateTone}`} data-port-in={tid} />
-                      <button
-                        type="button"
-                        className="target-node-title"
-                        onClick={() => setFocusedTarget(isFocused ? "" : tid)}
+                    return (
+                      <div
+                        key={tid}
+                        data-target-node={tid}
+                        className={
+                          "target-node " +
+                          (act.runningJobs > 0 ? "is-running " : "") +
+                          (act.runningJobs === 0 && act.queuedJobs > 0 ? "is-waiting " : "") +
+                          (isFocused ? "is-focused " : "is-compact ") +
+                          (isDimmed ? "is-dimmed " : "")
+                        }
                       >
-                        <span className="target-monogram">{tid.slice(0, 2)}</span>
-                        <strong>{tid}</strong>
-                        <span className="topo-score-badges mono">
-                          <span className="mini-chip">{t.molecule_type}</span>
-                          {bestVal != null && <span className="mini-chip accent">{fmtScore(bestVal, 3)}</span>}
-                          {t.ctrl_ratio != null && (
-                            <span className={"fw-ratio " + (t.ctrl_ratio >= 1.0 ? "is-win" : "")}>
-                              {t.ctrl_ratio.toFixed(2)}×
-                            </span>
-                          )}
-                        </span>
-                        <small>
-                          {act.runningJobs > 0
-                            ? `${act.runningJobs} 运行`
-                            : act.queuedJobs > 0
-                              ? `${act.queuedJobs} 排队`
-                              : `${t.with_cif ?? 0} 3D`}
-                        </small>
-                        <ChevronRight size={14} className={"card-affordance " + (isFocused ? "rotated" : "")} />
-                      </button>
+                        <span className={`topo-port in ${stateTone}`} data-port-in={tid} />
+                        <button
+                          type="button"
+                          className="target-node-title"
+                          onClick={() => setFocusedTarget(isFocused ? "" : tid)}
+                        >
+                          <span className="target-monogram">{tid.slice(0, 2)}</span>
+                          <strong className="topo-t-id">{tid}</strong>
+                          <span className="mini-chip topo-t-type">{t.molecule_type}</span>
+                          <span className="mini-chip accent mono topo-t-score">
+                            {bestVal != null ? fmtScore(bestVal, 3) : "—"}
+                          </span>
+                          <span className={"topo-t-delta mono" + (hasGain ? " is-win" : "")}>
+                            {hasGain && tProg?.delta != null ? `+${tProg.delta.toFixed(3)}` : ""}
+                          </span>
+                          <span className={"fw-ratio mono topo-t-ratio " + ((t.ctrl_ratio ?? 0) >= 1.0 ? "is-win" : "")}>
+                            {t.ctrl_ratio != null ? `${t.ctrl_ratio.toFixed(2)}×` : "—"}
+                          </span>
+                          <small className="topo-t-state mono">
+                            {act.runningJobs > 0
+                              ? `${act.runningJobs} 运行`
+                              : act.queuedJobs > 0
+                                ? `${act.queuedJobs} 排队`
+                                : `${t.unique_sequences ?? t.candidates} 序`}
+                          </small>
+                          <ChevronRight size={14} className={"card-affordance " + (isFocused ? "rotated" : "")} />
+                        </button>
 
-                      {!isDimmed && (
-                        <div className="topo-fw-subline mono">
-                          <span>活跃臂 {act.activeArms}</span>
-                          <span>候选 {t.candidates}</span>
-                          <span>3D {t.with_cif ?? 0}</span>
-                          {t.calibrated_vram_gb ? <span>VRAM {t.calibrated_vram_gb}G</span> : null}
-                        </div>
-                      )}
-
-                      {isFocused && (
-                        <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
-                          {targetArms.length > 0 && (
+                        {isFocused && (
+                          <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
                             <div className="topo-fw-subline mono">
-                              {targetArms.map((a) => (
-                                <span key={a.arm_id}>
-                                  {a.engine_mode} (R{a.round_idx} · UCB {a.priority_ucb.toFixed(1)})
-                                </span>
-                              ))}
+                              <span>活跃臂 {act.activeArms}</span>
+                              <span>唯一序列 {t.unique_sequences ?? t.candidates}</span>
+                              <span>3D {t.with_cif ?? 0}</span>
+                              {t.calibrated_vram_gb ? <span>VRAM {t.calibrated_vram_gb}G</span> : null}
                             </div>
-                          )}
-                          <div className="target-focus-links">
-                            <Button variant="outline" size="sm" onClick={() => onSelectTarget(tid)}>
-                              进入 {tid} 3D 工作台
-                              <ArrowUpRight size={13} />
-                            </Button>
-                            <Button variant="ghost" size="sm" onClick={onOpenMemory}>
-                              相关 Horon 记忆
-                              <ArrowUpRight size={13} />
-                            </Button>
+                            {activeTargetArms.length > 0 && (
+                              <div className="topo-fw-subline mono">
+                                {activeTargetArms.map((a) => (
+                                  <span key={a.arm_id}>
+                                    {a.engine_mode} (R{a.round_idx} · UCB {a.priority_ucb.toFixed(1)})
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            <div className="target-focus-links">
+                              <Button variant="outline" size="sm" onClick={() => onSelectTarget(tid)}>
+                                进入 {tid} 3D 工作台
+                                <ArrowUpRight size={13} />
+                              </Button>
+                              <Button variant="ghost" size="sm" onClick={onOpenMemory}>
+                                相关 Horon 记忆
+                                <ArrowUpRight size={13} />
+                              </Button>
+                            </div>
                           </div>
-                        </div>
-                      )}
-                      <span className={`topo-port out ${stateTone}`} data-port-out={tid} />
-                    </div>
-                  );
-                })}
+                        )}
+                        <span className={`topo-port out ${stateTone}`} data-port-out={tid} />
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Column 3: Unified Compute-Hub Execution (Gen + Referee Eval) & Deterministic Gate / L0 Storage */}
               <div className="topology-column resources-column">
-                <div className="column-label">算力执行与结果沉淀</div>
+                <div className="column-label">
+                  算力执行与结果沉淀<span>GPU · 门禁 · 存储</span>
+                </div>
+                <div className="topo-col-body">
 
                 <div className={"compute-cluster-card " + (c.running_jobs > 0 || realGpus.length > 0 ? "is-active" : "")}>
                   <button
@@ -505,7 +682,7 @@ export function OverviewView({
                       <i style={{ width: `${Math.max(4, gpuUtilPct)}%` }} />
                     </div>
                     <span className="mono">
-                      {realGpus.length ? `${nodeCount} 节点 · ${c.running_jobs}R / ${c.queued_jobs}Q` : "等待 Compute-Hub 连接"}
+                      {realGpus.length ? `${nodeCount} 节点 · ${totalRunning}R / ${totalQueued}Q` : "等待 Compute-Hub 连接"}
                     </span>
                   </button>
 
@@ -637,6 +814,7 @@ export function OverviewView({
                     <span>{overview.disk_hold?.active ? "DISK_HOLD 熔断" : "门禁不可篡改 · 自动四级 GC 保护"}</span>
                   </button>
                 </div>
+                </div>
               </div>
             </div>
 
@@ -654,110 +832,116 @@ export function OverviewView({
             </div>
           </div>
         ) : (
-          <div className="target-overview" style={{ marginBottom: 0 }}>
-            {targets.map((t: TargetSummary) => {
-              const act = targetActivity[t.target_id];
-              const running = (act?.runningJobs || 0) > 0;
-              const scoreVal = t.best_floor ?? t.best_single;
-              const cCount = t.candidates ?? 0;
-              const l0Count = t.l0_count ?? t.with_cif ?? 0;
-              return (
-                <Button
-                  key={t.target_id}
-                  variant="ghost"
-                  className="target-card"
-                  onClick={() => onSelectTarget(t.target_id)}
-                >
-                  <div className="target-card-top">
-                    <span className="target-monogram">{t.target_id.slice(0, 2)}</span>
-                    <strong>{t.target_id}</strong>
-                    <span className="mini-chip">{t.molecule_type}</span>
-                    <i className={running ? "pulse-dot" : t.active_arms > 0 ? "enabled-dot" : "quiet-dot"} />
-                  </div>
-                  <div className="target-card-score mono">
-                    {fmtScore(scoreVal)}
-                    <span>{t.best_floor != null ? "官方 Floor" : "官方 Single"}</span>
-                    {t.ctrl_ratio != null && (
-                      <small className={"target-card-ref " + (t.ctrl_ratio >= 1.0 ? "is-win" : "")}>
-                        {t.ctrl_ratio.toFixed(2)}× Ctrl ({fmtScore(t.ctrl_ipsae_min, 3)})
-                      </small>
-                    )}
-                  </div>
-                  <div className="target-card-counts">
-                    <span><b>{cCount}</b>候选</span>
-                    <span><b>{t.with_cif ?? 0}</b>3D</span>
-                    <span><b>{t.active_arms}</b>活跃臂</span>
-                  </div>
-                  <div className="micro-funnel" aria-hidden="true">
-                    <i style={{ width: (cCount ? (l0Count / cCount) * 100 : 0) + "%" }} />
-                    <i style={{ width: (scoreVal ? Math.min(100, scoreVal * 100) : 0) + "%" }} />
-                  </div>
-                  <small className="mono">
-                    {running
-                      ? "GPU 作业运行中"
-                      : `校准显存 ${t.calibrated_vram_gb ?? "—"}G · ${t.len_min ?? 40}-${t.len_max ?? 150}aa`}
-                  </small>
-                </Button>
-              );
-            })}
+          <div className="target-grid" style={{ marginBottom: 0 }}>
+            {targets.map((t: TargetSummary) => (
+              <TargetCard
+                key={t.target_id}
+                target={t}
+                progress={progByTarget.get(t.target_id)}
+                onClick={() => onSelectTarget(t.target_id)}
+              />
+            ))}
           </div>
         )}
       </Panel>
 
-      {/* MAP-Elites Cluster Champions */}
+      {/* Recent Key Changes Feed */}
       <Panel
-        title={`MAP-Elites 多样性簇冠军 · ${activeEliteTarget}`}
-        subtitle="每个序列聚类仅保留官方分最高代表，确保 Top-20 导出多样性与双轨精修父本池质量"
+        title={`最近关键变化时间线 · 窗口 ${timeWindow}`}
+        subtitle="汇聚 5-seed Floor 刷新、RSI 自适应调整、Horon 审阅与 Director 巡检结论"
+      >
+        <RecentChangesFeed
+          events={changesData?.events || []}
+          loading={changesLoading}
+          onSelectTarget={onSelectTarget}
+          onOpenMemory={onOpenMemory}
+          onOpenCluster={onOpenCluster}
+        />
+      </Panel>
+
+      {/* MAP-Elites Cluster Representatives */}
+      <Panel
+        title={`MAP-Elites 多样性簇代表 · ${activeEliteTarget}`}
+        subtitle="按唯一序列与真实家族聚类去重，优先展示 5-seed 官方 Floor 最优序列，维持多样性父本池质量"
         action={
           <Segments
             value={activeEliteTarget}
-            onChange={setEliteTarget}
+            onChange={(v) => {
+              setEliteTarget(v);
+              setShowAllElites(false);
+            }}
             ariaLabel="切换 MAP-Elites 靶点"
             items={targets.map((t) => [t.target_id, t.target_id])}
           />
         }
       >
         {elitesLoading && !elitesData ? (
-          <Empty loading>正在加载簇冠军…</Empty>
+          <Empty loading>正在加载簇代表序列…</Empty>
         ) : !elitesData?.elites?.length ? (
-          <Empty>该靶点暂无已完成打分的簇冠军</Empty>
+          <Empty>该靶点暂无已完成打分的簇代表序列</Empty>
         ) : (
-          <div className="fw-arms-grid">
-            {elitesData.elites.slice(0, 9).map((e) => (
-              <Panel key={e.cluster_id} className="fw-arm-card">
-                <div className="fw-arm-top">
-                  <div className="min-w-0">
-                    <strong className="mono fw-arm-id">{e.candidate_id}</strong>
-                    <div className="fw-subcell mono">
-                      簇 {e.cluster_id} · {e.cluster_members} 成员 · {e.seq_len} aa
+          <>
+            <div className="fw-elites-grid">
+              {(showAllElites ? elitesData.elites : elitesData.elites.slice(0, 9)).map((e) => {
+                const isFloor = Boolean(e.is_verified_floor ?? e.n_seeds >= 5);
+                const scoreLabel = isFloor ? "5s Floor" : e.n_seeds >= 2 ? `部分(${e.n_seeds}s)` : "1s 初筛";
+                const clusterLabel =
+                  e.cluster_source === "family_fallback"
+                    ? `家族 ${e.cluster_id}（未聚类）`
+                    : `簇 ${e.cluster_id}`;
+                return (
+                  <Panel key={e.cluster_id} className="fw-elite-card">
+                    <div className="fw-arm-top">
+                      <div className="min-w-0">
+                        <strong className="mono fw-arm-id" title={e.candidate_id}>
+                          {e.seq_key ? `${activeEliteTarget}·${e.seq_key.slice(0, 6)}` : middleEllipsis(e.candidate_id, 10, 10)}
+                        </strong>
+                        <div className="fw-subcell mono">
+                          {clusterLabel} · {e.cluster_members} 唯一序列 · {e.seq_len} aa
+                        </div>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        style={{ whiteSpace: "nowrap", flexShrink: 0 }}
+                        onClick={() => onSelectTarget(activeEliteTarget, e.seq_key || e.candidate_id)}
+                      >
+                        查看 3D
+                      </Button>
                     </div>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    style={{ whiteSpace: "nowrap", flexShrink: 0 }}
-                    onClick={() => onSelectTarget(activeEliteTarget, e.candidate_id)}
-                  >
-                    查看 3D
-                  </Button>
-                </div>
-                <div className="fw-arm-metrics mono">
-                  <span>Floor <strong>{fmtScore(e.ipsae_worst ?? e.ipsae_best)}</strong></span>
-                  <span>Mean <strong>{fmtScore(e.ipsae_mean)}</strong></span>
-                  <span>Best <strong>{fmtScore(e.ipsae_best)}</strong></span>
-                  <span>pLDDT <strong>{fmtScore(e.plddt_mean, 1)}</strong></span>
-                </div>
-                <div className="fw-arm-recipe">
-                  {e.has_cif && <Tag color="green">3D CIF</Tag>}
-                  {e.has_pae && <Tag color="blue">PAE 矩阵</Tag>}
-                  <Tag color="neutral">{e.n_seeds} Seed(s)</Tag>
-                  {e.ctrl_ratio != null && (
-                    <Tag color={e.ctrl_ratio >= 1.0 ? "green" : "amber"}>{e.ctrl_ratio.toFixed(2)}× Ctrl</Tag>
-                  )}
-                </div>
-              </Panel>
-            ))}
-          </div>
+                    <div className="fw-arm-metrics mono">
+                      <span>
+                        {scoreLabel}{" "}
+                        <strong className={isFloor ? "" : "fw-muted"}>
+                          {fmtScore(e.ipsae_worst ?? e.ipsae_best)}
+                        </strong>
+                      </span>
+                      <span>Mean <strong>{fmtScore(e.ipsae_mean)}</strong></span>
+                      <span>Best <strong>{fmtScore(e.ipsae_best)}</strong></span>
+                      <span>pLDDT <strong>{fmtScore(e.plddt_mean, 1)}</strong></span>
+                    </div>
+                    <div className="fw-arm-recipe">
+                      <Tag color={isFloor ? "green" : e.n_seeds >= 2 ? "blue" : "amber"}>
+                        {isFloor ? "5-seed Floor" : `${e.n_seeds} Seed(s)`}
+                      </Tag>
+                      {e.has_cif && <Tag color="green">3D CIF</Tag>}
+                      {e.has_pae && <Tag color="blue">PAE 矩阵</Tag>}
+                      {e.ctrl_ratio != null && (
+                        <Tag color={e.ctrl_ratio >= 1.0 ? "green" : "amber"}>{e.ctrl_ratio.toFixed(2)}× Ctrl</Tag>
+                      )}
+                    </div>
+                  </Panel>
+                );
+              })}
+            </div>
+            {elitesData.elites.length > 9 && (
+              <div style={{ marginTop: 10, textAlign: "center" }}>
+                <Button variant="outline" size="sm" onClick={() => setShowAllElites((v) => !v)}>
+                  {showAllElites ? "收起至前 9 簇" : `查看全部 ${elitesData.elites.length} 个多样性簇`}
+                </Button>
+              </div>
+            )}
+          </>
         )}
       </Panel>
 
@@ -789,10 +973,7 @@ export function OverviewView({
                   const open = expandedJob === j.job_id;
                   return (
                     <Fragment key={j.job_id}>
-                      <tr
-                        className={hasErr ? "fw-row-clickable" : ""}
-                        onClick={() => hasErr && setExpandedJob(open ? null : j.job_id)}
-                      >
+                      <tr key={j.job_id}>
                         <td className="mono">{j.job_id}</td>
                         <td>
                           <strong>{j.target_id}</strong>
@@ -804,7 +985,25 @@ export function OverviewView({
                           {j.requested_vram_gb}G / {j.observed_peak_mb ? `${(j.observed_peak_mb / 1024).toFixed(1)}G` : "—"}
                         </td>
                         <td className="mono">{j.n_preds_done} / {j.n_preds_planned}</td>
-                        <td><Tag color={tone(j.status)}>{j.status}</Tag></td>
+                        <td>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                            <Tag color={tone(j.status)}>{j.status}</Tag>
+                            {hasErr && (
+                              <button
+                                type="button"
+                                className="fw-err-toggle"
+                                aria-expanded={open}
+                                aria-label="展开或收起错误详情"
+                                onClick={() => setExpandedJob(open ? null : j.job_id)}
+                              >
+                                <ChevronDown
+                                  size={13}
+                                  style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform 150ms" }}
+                                />
+                              </button>
+                            )}
+                          </div>
+                        </td>
                         <td className="mono">{fmtTime(j.finished_at || j.started_at)}</td>
                       </tr>
                       {open && j.error_summary && (

@@ -143,7 +143,7 @@ export function Panel({
       {title && (
         <div className="panel-heading">
           <div>
-            <h2>{title}</h2>
+            <h3>{title}</h3>
             {subtitle && <p>{subtitle}</p>}
           </div>
           {action}
@@ -322,6 +322,53 @@ export function Modal({
     </MorphingModal>
   );
 }
+export function ConfirmModal({
+  open,
+  title,
+  message,
+  detail,
+  confirmLabel = "确认执行",
+  cancelLabel = "取消",
+  danger = false,
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: ReactNode;
+  detail?: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal open={open} onClose={onCancel} title={title}>
+      <div className="studio-confirm-body">
+        <p className="studio-confirm-msg">{message}</p>
+        {detail && <div className="studio-confirm-detail">{detail}</div>}
+        <div className="studio-confirm-actions">
+          <Button variant="outline" size="sm" disabled={busy} onClick={onCancel}>
+            {cancelLabel}
+          </Button>
+          <Button
+            variant="primary"
+            className={danger ? "fw-btn-danger" : ""}
+            size="sm"
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 const ToastContext = createContext<(message: string, error?: boolean) => void>(
   () => {},
 );

@@ -35,6 +35,17 @@ const STATUS_LABELS: Record<string, string> = {
   COMMITTED: "已合入",
   OPEN: "待处理",
   DONE: "已完成",
+  BREAKTHROUGH: "显著提升",
+  CLIMBING: "小幅提升",
+  PLATEAU: "平稳",
+  STALLED: "停滞",
+  DORMANT: "休眠",
+  FLOOR_5S: "5-seed Floor",
+  SINGLE: "1-seed 初筛",
+  UNSCORED: "未评测",
+  AUDIT: "T0 拦截",
+  NOT_EVALUATED: "未测 G3",
+  CLASH: "碰撞",
 };
 
 const STATUS_TONES: Record<string, string> = {
@@ -48,8 +59,15 @@ const STATUS_TONES: Record<string, string> = {
   APPROVED: "green",
   COMMITTED: "green",
   DONE: "green",
+  BREAKTHROUGH: "green",
+  FLOOR_5S: "green",
   RUNNING: "blue",
-  CONVERGED: "blue",
+  CLIMBING: "blue",
+  CONVERGED: "neutral",
+  RETIRED: "neutral",
+  DORMANT: "neutral",
+  PLATEAU: "neutral",
+  NOT_EVALUATED: "neutral",
   PARTIAL: "blue",
   plain: "blue",
   sensor: "blue",
@@ -61,13 +79,17 @@ const STATUS_TONES: Record<string, string> = {
   warn: "amber",
   PENDING_REVIEW: "amber",
   OPEN: "amber",
+  STALLED: "amber",
+  SINGLE: "amber",
   FAILED: "red",
   BLOCKED: "red",
   FAIL: "red",
+  CLASH: "red",
   DISK_HOLD: "red",
   BUSY: "red",
   ROLLED_BACK: "red",
   REJECTED: "red",
+  AUDIT: "red",
   guard: "amber",
   block: "amber",
 };
@@ -101,6 +123,7 @@ export function fmtTime(iso?: string | null): string {
 
 export function shortJobKind(kind?: string | null): string {
   const map: Record<string, string> = {
+    RFD4_DENOVO_GEN: "RFD4 从头生成",
     RFD4_PARTIAL_GEN: "RFD4 局部微扰",
     PROTEINMPNN_DESIGN: "ProteinMPNN 逆折叠",
     ESMFOLD2_SCORE: "ESMFold2 官方评测",
@@ -108,4 +131,30 @@ export function shortJobKind(kind?: string | null): string {
     LOCAL_CDR_EVOLVE: "局部 CDR 精修",
   };
   return (kind && map[kind]) || kind || "GPU 任务";
+}
+
+export function middleEllipsis(text: string | null | undefined, head = 10, tail = 10): string {
+  const s = String(text || "");
+  if (s.length <= head + tail + 2) return s;
+  return `${s.slice(0, head)}…${s.slice(-tail)}`;
+}
+
+export function fmtDelta(v: number | null | undefined, digits = 4): string {
+  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
+  if (Math.abs(v) < 1e-6) return "≈0.0000";
+  return `${v > 0 ? "+" : ""}${v.toFixed(digits)}`;
+}
+
+export function fmtRelativeAgo(iso?: string | null): string {
+  if (!iso) return "暂无记录";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return iso;
+  const diffSec = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (diffSec < 60) return `${diffSec}s 前`;
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min}m 前`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return `${hr}h 前`;
+  const days = Math.floor(hr / 24);
+  return `${days}d 前`;
 }

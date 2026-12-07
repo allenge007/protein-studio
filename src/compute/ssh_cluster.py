@@ -130,7 +130,8 @@ def load_config(path: Path) -> dict:
 
 
 def build_ssh_base_cmd(host, user="", port=None, proxy_jump="", password_env_var="",
-                       use_control_master=None, connect_timeout_sec=None, password_file="", ssh_config=""):
+                       use_control_master=None, connect_timeout_sec=None, password_file="", ssh_config="",
+                       allow_control_master=True):
     """Do not override User, Port or ProxyJump unless explicitly configured."""
     cmd = ["ssh"]
     if password_file:
@@ -142,8 +143,14 @@ def build_ssh_base_cmd(host, user="", port=None, proxy_jump="", password_env_var
             raise ValueError(f"SSH password environment variable is unset: {password_env_var}")
     if ssh_config:
         cmd += ["-F", str(Path(ssh_config).expanduser())]
-    cmd += ["-o", "StrictHostKeyChecking=accept-new", "-o", "NumberOfPasswordPrompts=1"]
-    if not password_file and not password_env_var:
+    cmd += [
+        "-o",
+        f"StrictHostKeyChecking={'accept-new' if allow_control_master else 'yes'}",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+    ]
+    batch_mode = not password_file and not password_env_var
+    if batch_mode:
         cmd += ["-o", "BatchMode=yes"]
     if port is not None:
         cmd += ["-p", str(port)]
@@ -151,9 +158,19 @@ def build_ssh_base_cmd(host, user="", port=None, proxy_jump="", password_env_var
         cmd += ["-J", proxy_jump]
     if connect_timeout_sec is not None:
         cmd += ["-o", f"ConnectTimeout={int(connect_timeout_sec)}"]
-    if use_control_master is not None:
-        cmd += ["-o", f"ControlMaster={'auto' if use_control_master else 'no'}"]
-        if use_control_master:
+    if not allow_control_master:
+        cmd += [
+            "-o", "PermitLocalCommand=no",
+            "-o", "ControlMaster=no",
+            "-o", "ControlPath=none",
+            "-o", "ControlPersist=no",
+            "-o", "UpdateHostKeys=no",
+            "-o", "CheckHostIP=no",
+        ]
+    elif use_control_master is not None:
+        use_cm = bool(use_control_master)
+        cmd += ["-o", f"ControlMaster={'auto' if use_cm else 'no'}"]
+        if use_cm:
             ctrl = Path.home() / ".ssh" / "cluster-gpu-manager"
             ctrl.mkdir(mode=0o700, exist_ok=True)
             cmd += ["-o", f"ControlPath={ctrl}/%C", "-o", "ControlPersist=10m"]
@@ -177,11 +194,11 @@ def ssh_environment(cfg):
     return env
 
 
-def ssh_run(cfg, host, script, timeout=None):
+def ssh_run(cfg, host, script, timeout=None, *, allow_control_master=True):
     auth = cfg.get("auth", {})
     keys = ("user", "port", "proxy_jump", "password_env_var", "password_file", "ssh_config",
             "use_control_master", "connect_timeout_sec")
-    cmd = build_ssh_base_cmd(host, **{k: auth[k] for k in keys if k in auth})
+    cmd = build_ssh_base_cmd(host, **{k: auth[k] for k in keys if k in auth}, allow_control_master=allow_control_master)
     return subprocess.run(cmd + ["bash -s"], input=script, env=ssh_environment(cfg), capture_output=True,
                           text=True, timeout=timeout or auth.get("probe_timeout_sec", 30))
 
@@ -196,7 +213,7 @@ def classify_gpu(used_vram_mb, total_vram_mb, util_pct, n_procs,
     return "BUSY"
 
 
-def probe_node(cfg, node):
+def probe_node(cfg, node, *, persist=True):
     root = cfg.get("storage", {}).get("shared_fs_root", "")
     script = "set -e\n"
     if root:
@@ -213,7 +230,7 @@ nvidia-smi -q -x 2>/dev/null || true
 """
     state = NodeState(node["name"], node["host"], False)
     try:
-        result = ssh_run(cfg, node["host"], script)
+        result = ssh_run(cfg, node["host"], script, allow_control_master=persist)
         if result.returncode != 0:
             state.error = result.stderr.strip()[-1500:] or f"SSH/GPU query exited {result.returncode}"
             return state
@@ -277,12 +294,12 @@ def generate_mock_cluster_state():
         NodeState("demo-node-2", "demo-node-2", False, error="Demo offline node")]
 
 
-def probe_cluster(cfg, mock=False):
+def probe_cluster(cfg, mock=False, *, persist=True):
     if mock:
         return generate_mock_cluster_state()
     workers = int(cfg.get("monitoring", {}).get("max_parallel_probes", 4))
     with ThreadPoolExecutor(max_workers=max(1, min(16, workers, len(cfg["nodes"])))) as pool:
-        return list(pool.map(lambda node: probe_node(cfg, node), cfg["nodes"]))
+        return list(pool.map(lambda node: probe_node(cfg, node, persist=persist), cfg["nodes"]))
 
 
 def probe_cluster_from_config(config_path, min_free_vram_gb=20, mock=False):
@@ -461,17 +478,17 @@ class ClusterMonitor:
             if prior.get("mock") == mock:
                 self.state["nodes"] = prior.get("nodes", [])  # History only; refresh still re-probes every node.
 
-    def refresh(self):
+    def _run_probe(self, *, persist: bool = True):
         if not self.lock.acquire(blocking=False):
             raise RuntimeError("A cluster probe is already running")
         try:
             start = time.monotonic()
-            nodes = probe_cluster(self.cfg, self.mock)
+            nodes = probe_cluster(self.cfg, self.mock, persist=persist)
             previous = {g["uuid"]: g for n in self.state["nodes"] for g in n["gpus"]}
             now = time.time()
             for node in nodes:
                 for gpu in node.gpus:
-                    samples = [s for s in previous.get(gpu.uuid, {}).get("recent_samples", []) if now - s["at"] < 300]
+                    samples = [dict(s) for s in previous.get(gpu.uuid, {}).get("recent_samples", []) if now - s["at"] < 300]
                     count = self.cfg.get("gpu_selection_policy", {}).get("sharing", {}).get("trend_samples", 3)
                     gpu.recent_samples = (samples + [{"at": now, "util_pct": gpu.util_pct, "used_vram_mb": gpu.used_vram_mb}])[-count:]
             state = {"cluster_name": self.state["cluster_name"], "mock": self.mock,
@@ -482,14 +499,23 @@ class ClusterMonitor:
                         self.cfg.get("gpu_selection_policy", {}).get("allow_partial_gpu_if_vram_sufficient", False),
                         self.cfg.get("gpu_selection_policy", {}).get("sharing", {}),
                         policy=self.cfg.get("gpu_selection_policy", {}))}
-            if self.output_dir:
-                atomic_write(self.output_dir / "cluster_state.json", json.dumps(state, ensure_ascii=False, indent=2))
-                atomic_write(self.output_dir / "cluster_dashboard.html", dashboard_html(state))
-            self.state = state
-            self.nodes = nodes
-            return state
+            if persist:
+                if self.output_dir:
+                    atomic_write(self.output_dir / "cluster_state.json", json.dumps(state, ensure_ascii=False, indent=2))
+                    atomic_write(self.output_dir / "cluster_dashboard.html", dashboard_html(state))
+                self.state = state
+                self.nodes = nodes
+            return state, nodes
         finally:
             self.lock.release()
+
+    def refresh(self, *, persist: bool = True):
+        state, _ = self._run_probe(persist=persist)
+        return state
+
+    def probe_readonly_nodes(self) -> list[NodeState]:
+        _, nodes = self._run_probe(persist=False)
+        return nodes
 
 
 def make_server(monitor, port):

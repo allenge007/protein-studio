@@ -112,14 +112,27 @@ def record_evolution_proposal(
     return get_proposal(store, pid)  # type: ignore[return-value]
 
 
+def _archive_table_exists(store: FlywheelStore) -> bool:
+    rows = store.query_all("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evolution_archive' LIMIT 1")
+    return bool(rows)
+
+
 def get_proposal(store: FlywheelStore, proposal_id: str) -> dict[str, Any] | None:
-    ensure_archive_schema(store)
+    if getattr(store, "read_only", False):
+        if not _archive_table_exists(store):
+            return None
+    else:
+        ensure_archive_schema(store)
     rows = store.query_all("SELECT * FROM evolution_archive WHERE proposal_id=?", (proposal_id,))
     return _hydrate_row(rows[0]) if rows else None
 
 
 def list_archive(store: FlywheelStore, *, status: str | None = None, limit: int = 40) -> list[dict[str, Any]]:
-    ensure_archive_schema(store)
+    if getattr(store, "read_only", False):
+        if not _archive_table_exists(store):
+            return []
+    else:
+        ensure_archive_schema(store)
     if status and status != "all":
         rows = store.query_all(
             "SELECT * FROM evolution_archive WHERE status=? ORDER BY created_at DESC LIMIT ?",

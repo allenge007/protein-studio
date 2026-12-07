@@ -154,6 +154,8 @@ CREATE INDEX IF NOT EXISTS idx_concepts_status_role ON concepts(status, role);
 CREATE INDEX IF NOT EXISTS idx_concepts_target ON concepts(target_id, status);
 CREATE INDEX IF NOT EXISTS idx_transitions_from ON concept_transitions(from_concept_id, weight DESC);
 CREATE INDEX IF NOT EXISTS idx_reviews_status ON review_snapshots(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_created ON review_snapshots(created_at DESC, id);
+CREATE INDEX IF NOT EXISTS idx_reviews_resolved ON review_snapshots(resolved_at DESC, id) WHERE resolved_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_agendas_status ON research_agendas(status, priority DESC);
 """
 
@@ -173,12 +175,22 @@ def cjk_augmented_tokens(text: str) -> str:
 class MemoryStore:
     """SQLite WAL store for Horon concepts, transitions, executable circuits, and ACE counters."""
 
-    def __init__(self, db_path: Path | str):
+    def __init__(self, db_path: Path | str, *, read_only: bool = False):
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.init_schema()
+        self.read_only = bool(read_only)
+        if not self.read_only:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self.init_schema()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
+            con = sqlite3.connect(uri, uri=True, timeout=10.0)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA query_only=ON")
+            con.execute("PRAGMA busy_timeout=5000")
+            con.execute("PRAGMA temp_store=MEMORY")
+            return con
         con = sqlite3.connect(self.db_path, timeout=10.0)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA journal_mode=WAL")
@@ -1025,12 +1037,20 @@ class MemoryStore:
         snapshot_id: int | None = None,
         *,
         approve_all: bool = False,
+        exclude_pre_approval: bool = False,
         apply_callback: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         """Approve (commit) one or all pending review snapshots; activates pre_approval proposals."""
-        targets = self.list_reviews(status="pending", limit=200) if approve_all else (
-            [r] if snapshot_id is not None and (r := self.get_review(snapshot_id)) and r["status"] == "pending" else []
-        )
+        if approve_all:
+            targets = self.list_reviews(status="pending", limit=200)
+            if exclude_pre_approval:
+                targets = [r for r in targets if r.get("review_mode") != "pre_approval"]
+        else:
+            targets = (
+                [r]
+                if snapshot_id is not None and (r := self.get_review(snapshot_id)) and r["status"] == "pending"
+                else []
+            )
         approved_items: list[dict[str, Any]] = []
         now = utc_now()
         for snap in targets:

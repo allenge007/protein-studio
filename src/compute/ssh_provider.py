@@ -1,6 +1,7 @@
 """SSH cluster compute provider adapter wrapping ClusterComputeBackend cleanly."""
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any
 
@@ -33,10 +34,17 @@ class SSHClusterProvider:
             state_dir=state_dir,
         )
 
-    def probe_gpus(self) -> list[dict[str, Any]]:
+    def probe_gpus(self, *, persist: bool = True) -> list[dict[str, Any]]:
         if not self.backend.available:
             return []
-        gpus = self.backend.probe_gpus()
+        try:
+            params = inspect.signature(self.backend.probe_gpus).parameters
+            accepts_persist = ("persist" in params) or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_persist = False
+        gpus = self.backend.probe_gpus(persist=persist) if accepts_persist else self.backend.probe_gpus()
         for g in gpus:
             g["provider_id"] = self.provider_id
             g.setdefault("min_vram_gb", self.min_vram_gb)

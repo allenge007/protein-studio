@@ -75,7 +75,7 @@ class WikiIndex:
         con.execute("PRAGMA foreign_keys=ON")
         return con
 
-    def sync(self, vault_dir: Path) -> dict[str, Any]:
+    def sync(self, vault_dir: Path, *, force_paths: set[str] | None = None) -> dict[str, Any]:
         """Incrementally index changed Markdown files and resolve Obsidian [[wikilinks]]."""
         vroot = Path(vault_dir).resolve()
         if not vroot.is_dir():
@@ -125,13 +125,13 @@ class WikiIndex:
                 for rel, fp in disk_files.items():
                     stat = fp.stat()
                     prev = existing.get(rel)
-                    if prev is not None and prev[0] == stat.st_mtime_ns:
-                        skipped += 1
-                        continue
-                    raw = fp.read_text(encoding="utf-8")
-                    sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-                    if prev is not None and prev[1] == sha:
-                        con.execute("UPDATE wiki_files SET mtime_ns=? WHERE rel_path=?", (stat.st_mtime_ns, rel))
+                    forced = bool(force_paths and rel in force_paths)
+                    raw_bytes = fp.read_bytes()
+                    sha = hashlib.sha256(raw_bytes).hexdigest()
+                    raw = raw_bytes.decode("utf-8", errors="replace")
+                    if not forced and prev is not None and prev[1] == sha:
+                        if prev[0] != stat.st_mtime_ns:
+                            con.execute("UPDATE wiki_files SET mtime_ns=? WHERE rel_path=?", (stat.st_mtime_ns, rel))
                         skipped += 1
                         continue
 
@@ -206,6 +206,11 @@ class WikiIndex:
 
         return {"indexed": indexed, "skipped": skipped, "removed": removed, "total_files": len(disk_files)}
 
+    def indexed_content_signature(self) -> tuple[tuple[str, str], ...]:
+        with closing(self._connect()) as con:
+            rows = con.execute("SELECT rel_path, sha256 FROM wiki_files ORDER BY rel_path ASC").fetchall()
+            return tuple(sorted((str(r["rel_path"]), str(r["sha256"])) for r in rows))
+
     def get_links(self, rel_path: str) -> dict[str, Any]:
         norm = str(rel_path).strip().lstrip("/")
         if not norm.endswith(".md"):
@@ -232,6 +237,41 @@ class WikiIndex:
                 ).fetchall()
             ]
         return {"path": norm, "outgoing": outgoing, "backlinks": backlinks}
+
+    def get_links_with_sha(self, rel_path: str) -> tuple[str | None, dict[str, Any]]:
+        norm = str(rel_path).strip().lstrip("/")
+        if not norm.endswith(".md"):
+            norm = f"{norm}.md"
+        with closing(self._connect()) as con:
+            con.execute("BEGIN DEFERRED")
+            try:
+                row = con.execute("SELECT sha256 FROM wiki_files WHERE rel_path=?", (norm,)).fetchone()
+                sha = str(row["sha256"]) if row is not None else None
+                outgoing = [
+                    dict(r)
+                    for r in con.execute(
+                        "SELECT dst_target, dst_path, label FROM wiki_links WHERE src_path=? ORDER BY dst_target",
+                        (norm,),
+                    ).fetchall()
+                ]
+                backlinks = [
+                    dict(r)
+                    for r in con.execute(
+                        """
+                        SELECT wl.src_path, wf.title, wl.label
+                        FROM wiki_links wl
+                        JOIN wiki_files wf ON wf.rel_path = wl.src_path
+                        WHERE wl.dst_path=?
+                        ORDER BY wl.src_path
+                        """,
+                        (norm,),
+                    ).fetchall()
+                ]
+                con.commit()
+            except Exception:
+                con.rollback()
+                raise
+        return sha, {"path": norm, "outgoing": outgoing, "backlinks": backlinks}
 
     def list_files(self) -> list[dict[str, Any]]:
         with closing(self._connect()) as con:

@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from logging.handlers import RotatingFileHandler
+import os
 from pathlib import Path
 import shutil
+import sqlite3
+import stat as stat_mod
 import time
 from typing import Any, Callable
+import uuid
 
 import numpy as np
 
@@ -44,6 +49,7 @@ def evaluate_l0_promotion(
     min_ipsae: float = 0.45,
     top_k: int = 50,
     is_cluster_rep: bool = False,
+    db: sqlite3.Connection | None = None,
 ) -> bool:
     """Keep full CIF + quantized PAE only for high-scoring, Top-K, or cluster-representative designs."""
     if ipsae_min is None:
@@ -52,7 +58,11 @@ def evaluate_l0_promotion(
         return True
     if is_cluster_rep and ipsae_min >= 0.30:
         return True
-    current_top = store.top_candidates(target_id, limit=top_k)
+    current_top = (
+        store.top_candidates_locked(db, target_id, limit=top_k)
+        if db is not None
+        else store.top_candidates(target_id, limit=top_k)
+    )
     if len(current_top) < top_k:
         return ipsae_min > 0.0
     floor_top = float(current_top[-1]["ipsae_worst"] or 0.0)
@@ -69,8 +79,11 @@ def settle_batch_artifacts(
     *,
     tar_path: Path | None = None,
     remote_cleanup_fn: Callable[[], None] | None = None,
+    defer_cleanup: bool = False,
     min_ipsae_keep: float = 0.45,
     top_k_keep: int = 50,
+    db: sqlite3.Connection | None = None,
+    staged_writes: list[tuple[Path, Path]] | None = None,
 ) -> dict[str, Any]:
     """Promote qualifying artifacts to L0 (with uint8 PAE compression) and immediately purge L1 scratch."""
     scratch_dir = Path(scratch_dir)
@@ -88,6 +101,7 @@ def settle_batch_artifacts(
             min_ipsae=min_ipsae_keep,
             top_k=top_k_keep,
             is_cluster_rep=bool(rec.get("is_cluster_rep", False)),
+            db=db,
         )
         src_cif = Path(rec["structure_path"]) if rec.get("structure_path") else None
         src_npz = Path(rec["confidence_path"]) if rec.get("confidence_path") else None
@@ -95,67 +109,88 @@ def settle_batch_artifacts(
         cif_rel, pae_rel = None, None
         if promote and src_cif and src_cif.is_file():
             c_dir = assets_root / target_id / cid
-            c_dir.mkdir(parents=True, exist_ok=True)
             dst_cif = c_dir / f"s{rec['seed']}.cif"
-            shutil.copy2(src_cif, dst_cif)
+            if staged_writes is not None:
+                tmp_cif = c_dir / f".{dst_cif.name}.{uuid.uuid4().hex[:8]}.tmp"
+                staged_writes.append((tmp_cif, dst_cif))
+                c_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_cif, tmp_cif)
+            else:
+                c_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_cif, dst_cif)
             cif_rel = str(dst_cif)
             if rec.get("pae") is not None and rec.get("plddt_vec") is not None:
                 pae_out = c_dir / f"s{rec['seed']}_pae_u8.npz"
-                quantize_pae_u8(rec["pae"], rec["plddt_vec"], pae_out)
+                if staged_writes is not None:
+                    tmp_pae = c_dir / f".{pae_out.stem}.{uuid.uuid4().hex[:8]}.tmp.npz"
+                    staged_writes.append((tmp_pae, pae_out))
+                    quantize_pae_u8(rec["pae"], rec["plddt_vec"], tmp_pae)
+                else:
+                    quantize_pae_u8(rec["pae"], rec["plddt_vec"], pae_out)
                 pae_rel = str(pae_out)
             elif src_npz and src_npz.is_file():
                 with np.load(src_npz, allow_pickle=False) as d:
                     pae_out = c_dir / f"s{rec['seed']}_pae_u8.npz"
-                    quantize_pae_u8(d["pae"], d["plddt"], pae_out)
+                    if staged_writes is not None:
+                        tmp_pae = c_dir / f".{pae_out.stem}.{uuid.uuid4().hex[:8]}.tmp.npz"
+                        staged_writes.append((tmp_pae, pae_out))
+                        quantize_pae_u8(d["pae"], d["plddt"], tmp_pae)
+                    else:
+                        quantize_pae_u8(d["pae"], d["plddt"], pae_out)
                     pae_rel = str(pae_out)
             kept += 1
 
-        store.record_candidate(
-            cid,
-            target_id=target_id,
-            arm_id=rec["arm_id"],
-            parent_backbone_id=rec.get("parent_backbone_id") or cid,
-            parent_cid=rec.get("parent_cid"),
-            cluster_id=rec.get("cluster_id"),
-            sequence=rec["sequence"],
-            t0_pass=bool(rec.get("t0_pass", True)),
-            rejection_reasons=rec.get("rejection_reasons") or [],
-            diagnostic_sig=rec.get("diagnostic_sig"),
-            retention_tier="L0_KEEP" if promote else "AUDIT_ONLY",
-            cif_relpath=cif_rel,
-            pae_u8_relpath=pae_rel,
-        )
-        store.record_prediction(
-            rec["prediction_id"],
-            candidate_id=cid,
-            protocol_digest=rec["protocol_digest"],
-            seed=int(rec["seed"]),
-            tier=rec.get("tier", "T2"),
-            ipsae_min=score,
-            ipsae_t_to_b=rec.get("ipsae_t_to_b"),
-            ipsae_b_to_t=rec.get("ipsae_b_to_t"),
-            ipsae_max=rec.get("ipsae_max"),
-            plddt_binder=rec.get("plddt_binder"),
-            plddt_complex=rec.get("plddt_complex"),
-            assembly_status=rec.get("assembly_status"),
-            glycan_min_dist_a=rec.get("glycan_min_dist_a"),
-            clash_pairs=rec.get("clash_pairs"),
-            independent_delta=rec.get("independent_delta"),
-            peak_vram_mb=rec.get("peak_vram_mb"),
-            inference_sec=rec.get("inference_sec"),
-        )
+        cand_kwargs = {
+            "target_id": target_id,
+            "arm_id": rec["arm_id"],
+            "parent_backbone_id": rec.get("parent_backbone_id") or cid,
+            "parent_cid": rec.get("parent_cid"),
+            "cluster_id": rec.get("cluster_id"),
+            "sequence": rec["sequence"],
+            "t0_pass": bool(rec.get("t0_pass", True)),
+            "rejection_reasons": rec.get("rejection_reasons") or [],
+            "diagnostic_sig": rec.get("diagnostic_sig"),
+            "retention_tier": "L0_KEEP" if promote else "AUDIT_ONLY",
+            "cif_relpath": cif_rel,
+            "pae_u8_relpath": pae_rel,
+        }
+        pred_kwargs = {
+            "candidate_id": cid,
+            "protocol_digest": rec["protocol_digest"],
+            "seed": int(rec["seed"]),
+            "tier": rec.get("tier", "T2"),
+            "ipsae_min": score,
+            "ipsae_t_to_b": rec.get("ipsae_t_to_b"),
+            "ipsae_b_to_t": rec.get("ipsae_b_to_t"),
+            "ipsae_max": rec.get("ipsae_max"),
+            "plddt_binder": rec.get("plddt_binder"),
+            "plddt_complex": rec.get("plddt_complex"),
+            "assembly_status": rec.get("assembly_status"),
+            "glycan_min_dist_a": rec.get("glycan_min_dist_a"),
+            "clash_pairs": rec.get("clash_pairs"),
+            "independent_delta": rec.get("independent_delta"),
+            "peak_vram_mb": rec.get("peak_vram_mb"),
+            "inference_sec": rec.get("inference_sec"),
+        }
+        if db is not None:
+            store.record_candidate_locked(db, cid, **cand_kwargs)
+            store.record_prediction_locked(db, rec["prediction_id"], **pred_kwargs)
+        else:
+            store.record_candidate(cid, **cand_kwargs)
+            store.record_prediction(rec["prediction_id"], **pred_kwargs)
 
-    # Immediately unlink tar archive & hot scratch artifacts after DB commit
-    if tar_path and Path(tar_path).is_file():
-        purged_bytes += Path(tar_path).stat().st_size
-        Path(tar_path).unlink()
-    if scratch_dir.exists():
-        for p in scratch_dir.rglob("*"):
-            if p.is_file():
-                purged_bytes += p.stat().st_size
-        shutil.rmtree(scratch_dir, ignore_errors=True)
-    if remote_cleanup_fn is not None:
-        remote_cleanup_fn()
+    # Immediately unlink tar archive & hot scratch artifacts after DB commit unless deferred by caller
+    if not defer_cleanup:
+        if tar_path and Path(tar_path).is_file():
+            purged_bytes += Path(tar_path).stat().st_size
+            Path(tar_path).unlink()
+        if scratch_dir.exists():
+            for p in scratch_dir.rglob("*"):
+                if p.is_file():
+                    purged_bytes += p.stat().st_size
+            shutil.rmtree(scratch_dir, ignore_errors=True)
+        if remote_cleanup_fn is not None:
+            remote_cleanup_fn()
 
     return {"job_id": job_id, "l0_kept": kept, "total": len(scored_records), "purged_bytes": purged_bytes}
 
@@ -215,7 +250,14 @@ def prune_old_logs(log_dir: Path, *, max_total_mb: float = 500.0, ttl_hours: flo
 def dir_bytes(root_dir: Path) -> int:
     if not root_dir.exists():
         return 0
-    return sum(p.stat().st_size for p in root_dir.rglob("*") if p.is_file() and not p.is_symlink())
+    total = 0
+    for p in root_dir.rglob("*"):
+        try:
+            if not p.is_symlink() and p.is_file():
+                total += p.stat().st_size
+        except OSError:
+            continue
+    return total
 
 
 def enforce_disk_quota(
@@ -240,39 +282,143 @@ def enforce_disk_quota(
         freed += log_res["freed_bytes"]
         scratch_dir = root_dir / "scratch"
         if scratch_dir.is_dir():
+            # Protect any scratch or handoff directories still referenced by QUEUED/DISPATCHING/RUNNING jobs
+            protected_dirs: set[str] = set()
+            for aj in store.query_all("SELECT job_id, payload_json FROM gpu_jobs WHERE status IN ('QUEUED','DISPATCHING','RUNNING')"):
+                protected_dirs.add(str(aj["job_id"]))
+                protected_dirs.add(f"handoff_{aj['job_id']}")
+                try:
+                    ap = json.loads(aj.get("payload_json") or "{}")
+                except json.JSONDecodeError:
+                    ap = {}
+                hdir = ap.get("handoff_dir")
+                if hdir:
+                    protected_dirs.add(Path(str(hdir)).name)
+                for bb in (ap.get("backbones") or []):
+                    if isinstance(bb, dict) and bb.get("pdb_path"):
+                        protected_dirs.add(Path(str(bb["pdb_path"])).parent.name)
             for job_dir in sorted(scratch_dir.iterdir()):
                 if not job_dir.is_dir():
+                    continue
+                if job_dir.name in protected_dirs:
                     continue
                 if time.time() - job_dir.stat().st_mtime > 3600:
                     freed += dir_bytes(job_dir)
                     shutil.rmtree(job_dir, ignore_errors=True)
-        # Demote below-threshold non-Top-K L0 structures to AUDIT_ONLY when soft watermark exceeded
-        for t in store.query_all("SELECT target_id FROM targets"):
-            tid = t["target_id"]
-            top_ids = {r["candidate_id"] for r in store.top_candidates(tid, limit=top_k_keep)}
-            for cand in store.query_all(
-                "SELECT candidate_id, cif_relpath, pae_u8_relpath FROM candidates WHERE target_id=? AND retention_tier='L0_KEEP'",
-                (tid,),
-            ):
-                if cand["candidate_id"] in top_ids:
-                    continue
-                best_row = store.query_all(
-                    "SELECT MAX(ipsae_min) AS best FROM predictions WHERE candidate_id=?",
+        def _candidate_path_variants(path_s: str) -> list[Path]:
+            p = Path(path_s)
+            if p.is_absolute():
+                return [p]
+            # Match dashboard _resolve_under_runs(): project_root first, then flywheel root_dir
+            return [root_dir.parent.parent / path_s, root_dir / path_s]
+
+        def _lstat_or_none(p: Path) -> os.stat_result | None:
+            try:
+                return os.lstat(p)
+            except FileNotFoundError:
+                return None
+
+        # Release lingering structure/PAE paths ONLY on un-promoted non-L0_KEEP rows inside a single BEGIN IMMEDIATE TX
+        # (re-checking L0_KEEP status and protecting shared L0_KEEP files before unlinking).
+        _ = (top_k_keep, min_ipsae_keep)
+        for cand in store.query_all(
+            """
+            SELECT candidate_id, cif_relpath, pae_u8_relpath
+            FROM candidates
+            WHERE retention_tier != 'L0_KEEP'
+              AND (cif_relpath IS NOT NULL OR pae_u8_relpath IS NOT NULL)
+            """
+        ):
+            with store.transaction() as db:
+                fresh = db.execute(
+                    "SELECT retention_tier, cif_relpath, pae_u8_relpath FROM candidates WHERE candidate_id=?",
                     (cand["candidate_id"],),
-                )
-                best_v = float(best_row[0]["best"] or 0.0) if best_row else 0.0
-                if best_v < min_ipsae_keep:
-                    for path_s in (cand.get("cif_relpath"), cand.get("pae_u8_relpath")):
-                        if path_s:
-                            p = Path(path_s)
-                            if p.is_file():
-                                freed += p.stat().st_size
-                                p.unlink(missing_ok=True)
-                    with store.transaction() as db:
-                        db.execute(
-                            "UPDATE candidates SET retention_tier='AUDIT_ONLY', cif_relpath=NULL, pae_u8_relpath=NULL WHERE candidate_id=?",
-                            (cand["candidate_id"],),
-                        )
+                ).fetchone()
+                if not fresh or str(fresh["retention_tier"] or "") == "L0_KEEP":
+                    continue
+                protected_raw: set[str] = set()
+                protected_resolved: set[Path] = set()
+                for l0_row in db.execute(
+                    """
+                    SELECT cif_relpath, pae_u8_relpath
+                    FROM candidates
+                    WHERE retention_tier = 'L0_KEEP'
+                      AND (cif_relpath IS NOT NULL OR pae_u8_relpath IS NOT NULL)
+                    """
+                ).fetchall():
+                    for k in ("cif_relpath", "pae_u8_relpath"):
+                        lp = l0_row[k]
+                        if lp:
+                            lp_s = str(lp)
+                            protected_raw.add(lp_s)
+                            for variant in _candidate_path_variants(lp_s):
+                                protected_resolved.add(variant)
+                                try:
+                                    protected_resolved.add(variant.resolve(strict=False))
+                                except OSError:
+                                    pass
+
+                new_paths: dict[str, str | None] = {
+                    "cif_relpath": fresh["cif_relpath"],
+                    "pae_u8_relpath": fresh["pae_u8_relpath"],
+                }
+                for key in ("cif_relpath", "pae_u8_relpath"):
+                    path_s = fresh[key]
+                    if not path_s:
+                        new_paths[key] = None
+                        continue
+                    path_str = str(path_s)
+                    variants = _candidate_path_variants(path_str)
+                    is_protected = path_str in protected_raw
+                    if not is_protected:
+                        for variant in variants:
+                            if variant in protected_resolved:
+                                is_protected = True
+                                break
+                            try:
+                                if variant.resolve(strict=False) in protected_resolved:
+                                    is_protected = True
+                                    break
+                            except OSError:
+                                pass
+                    if is_protected:
+                        new_paths[key] = None
+                        continue
+                    try:
+                        target_p: Path | None = None
+                        st: os.stat_result | None = None
+                        for cand_p in variants:
+                            cand_st = _lstat_or_none(cand_p)
+                            if cand_st is not None:
+                                target_p = cand_p
+                                st = cand_st
+                                break
+                        if st is None:
+                            new_paths[key] = None
+                        elif stat_mod.S_ISREG(st.st_mode):
+                            sz = int(st.st_size)
+                            try:
+                                assert target_p is not None
+                                target_p.unlink()
+                            except FileNotFoundError:
+                                sz = 0
+                            freed += sz
+                            new_paths[key] = None
+                        else:
+                            new_paths[key] = None
+                    except OSError:
+                        # PermissionError on os.lstat or unlink preserves DB pointer for next GC pass.
+                        new_paths[key] = path_str
+
+                if new_paths["cif_relpath"] != fresh["cif_relpath"] or new_paths["pae_u8_relpath"] != fresh["pae_u8_relpath"]:
+                    db.execute(
+                        """
+                        UPDATE candidates
+                        SET cif_relpath=?, pae_u8_relpath=?
+                        WHERE candidate_id=? AND retention_tier != 'L0_KEEP'
+                        """,
+                        (new_paths["cif_relpath"], new_paths["pae_u8_relpath"], cand["candidate_id"]),
+                    )
 
     after_bytes = dir_bytes(root_dir)
     after_gb = after_bytes / (1024 ** 3)

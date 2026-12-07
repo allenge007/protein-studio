@@ -144,7 +144,11 @@ def list_registered_engines() -> list[dict[str, Any]]:
 
 
 def compute_engine_scorecards(store: FlywheelStore) -> list[dict[str, Any]]:
-    """Aggregate empirical performance per engine mode across arms, candidates, and official predictions."""
+    """Aggregate empirical performance per engine mode across arms, unique sequences, and official predictions.
+
+    Deduplicates candidate aliases by (engine_mode, target_id, seq_sha256) so strong_hits
+    (strong_sequences) is always <= scored_sequences <= unique_sequences <= candidates.
+    """
     arms = store.query_all(
         """
         SELECT a.arm_id, a.target_id, a.engine_mode, a.status, a.round_idx,
@@ -156,54 +160,78 @@ def compute_engine_scorecards(store: FlywheelStore) -> list[dict[str, Any]]:
     cand_rows = store.query_all(
         """
         SELECT a.engine_mode,
+               c.target_id,
+               c.seq_sha256,
                COUNT(DISTINCT c.candidate_id) AS n_candidates,
-               SUM(CASE WHEN c.retention_tier='L0_KEEP' THEN 1 ELSE 0 END) AS n_l0,
-               SUM(CASE WHEN c.diagnostic_sig IN ('NO_CONTACT','CLASH_LOW_CONF','UNFOLDED_DOMAIN','INTERFACE_SLIP') THEN 1 ELSE 0 END) AS n_fail_sig
+               MAX(CASE WHEN c.retention_tier='L0_KEEP' THEN 1 ELSE 0 END) AS has_l0,
+               SUM(CASE WHEN c.retention_tier='L0_KEEP' THEN 1 ELSE 0 END) AS n_l0_rows,
+               MAX(CASE WHEN c.diagnostic_sig IN ('NO_CONTACT','CLASH_LOW_CONF','UNFOLDED_DOMAIN','INTERFACE_SLIP') THEN 1 ELSE 0 END) AS has_fail_sig
         FROM candidates c
         JOIN arms a ON a.arm_id = c.arm_id
-        GROUP BY a.engine_mode
+        GROUP BY a.engine_mode, c.target_id, c.seq_sha256
         """
     )
     pred_rows = store.query_all(
         """
         SELECT a.engine_mode,
-               COUNT(p.prediction_id) AS n_preds,
-               AVG(p.ipsae_min) AS avg_ipsae,
-               MAX(p.ipsae_min) AS max_ipsae,
-               SUM(CASE WHEN p.ipsae_min >= 0.55 THEN 1 ELSE 0 END) AS n_strong_hits
+               c.target_id,
+               c.seq_sha256,
+               p.seed,
+               p.ipsae_min,
+               p.created_at
         FROM predictions p
         JOIN candidates c ON c.candidate_id = p.candidate_id
         JOIN arms a ON a.arm_id = c.arm_id
         WHERE p.ipsae_min IS NOT NULL
-        GROUP BY a.engine_mode
+        ORDER BY p.created_at DESC
         """
     )
 
-    cand_by_mode: dict[str, dict[str, int]] = {}
+    cand_by_mode: dict[str, dict[str, Any]] = {}
     for r in cand_rows:
         m = normalize_engine_mode(r["engine_mode"])
-        slot = cand_by_mode.setdefault(m, {"n_candidates": 0, "n_l0": 0, "n_fail_sig": 0})
+        slot = cand_by_mode.setdefault(
+            m,
+            {
+                "n_candidates": 0,
+                "unique_seqs": set(),
+                "l0_seqs": set(),
+                "n_l0_rows": 0,
+                "fail_sig_seqs": set(),
+            },
+        )
+        seq_key = (str(r["target_id"]), str(r["seq_sha256"]))
         slot["n_candidates"] += int(r["n_candidates"] or 0)
-        slot["n_l0"] += int(r["n_l0"] or 0)
-        slot["n_fail_sig"] += int(r["n_fail_sig"] or 0)
+        slot["unique_seqs"].add(seq_key)
+        slot["n_l0_rows"] += int(r["n_l0_rows"] or 0)
+        if int(r["has_l0"] or 0) > 0:
+            slot["l0_seqs"].add(seq_key)
+        if int(r["has_fail_sig"] or 0) > 0:
+            slot["fail_sig_seqs"].add(seq_key)
 
+    # Collapse predictions by (engine_mode, target_id, seq_sha256, seed) taking latest score per seed
     pred_by_mode: dict[str, dict[str, Any]] = {}
     for r in pred_rows:
         m = normalize_engine_mode(r["engine_mode"])
-        prev = pred_by_mode.get(m)
-        cnt = int(r["n_preds"] or 0)
-        if prev is None:
-            pred_by_mode[m] = {
-                "n_preds": cnt,
-                "sum_ipsae": float(r["avg_ipsae"] or 0.0) * cnt,
-                "max_ipsae": float(r["max_ipsae"] or 0.0),
-                "n_strong_hits": int(r["n_strong_hits"] or 0),
-            }
-        else:
-            prev["n_preds"] += cnt
-            prev["sum_ipsae"] += float(r["avg_ipsae"] or 0.0) * cnt
-            prev["max_ipsae"] = max(prev["max_ipsae"], float(r["max_ipsae"] or 0.0))
-            prev["n_strong_hits"] += int(r["n_strong_hits"] or 0)
+        slot = pred_by_mode.setdefault(
+            m,
+            {
+                "n_preds": 0,
+                "pred_strong_hits": 0,
+                "max_ipsae": None,
+                "seq_seeds": {},  # (target_id, seq_sha256) -> {seed: ipsae_min}
+            },
+        )
+        val = float(r["ipsae_min"])
+        slot["n_preds"] += 1
+        if val >= 0.55:
+            slot["pred_strong_hits"] += 1
+        slot["max_ipsae"] = val if slot["max_ipsae"] is None else max(slot["max_ipsae"], val)
+        seq_key = (str(r["target_id"]), str(r["seq_sha256"]))
+        seed = int(r["seed"])
+        seeds_map = slot["seq_seeds"].setdefault(seq_key, {})
+        if seed not in seeds_map:
+            seeds_map[seed] = val
 
     arm_agg: dict[str, dict[str, Any]] = {}
     for a in arms:
@@ -222,15 +250,39 @@ def compute_engine_scorecards(store: FlywheelStore) -> list[dict[str, Any]]:
         if best is not None:
             slot["norm_scores"].append(float(best) / max(0.1, ctrl))
 
+    official_seeds = {42, 43, 44, 45, 46}
     cards: list[dict[str, Any]] = []
     for mode, spec in ENGINE_CATALOG.items():
         aa = arm_agg.get(mode, {"active_arms": 0, "total_arms": 0, "gpu_hours": 0.0, "norm_scores": [], "targets": set()})
-        cc = cand_by_mode.get(mode, {"n_candidates": 0, "n_l0": 0, "n_fail_sig": 0})
-        pp = pred_by_mode.get(mode, {"n_preds": 0, "sum_ipsae": 0.0, "max_ipsae": None, "n_strong_hits": 0})
-        n_cands = cc["n_candidates"]
-        n_preds = pp["n_preds"]
-        avg_ipsae = round(pp["sum_ipsae"] / n_preds, 4) if n_preds else None
-        fail_rate = round(cc["n_fail_sig"] / n_cands, 3) if n_cands else 0.0
+        cc = cand_by_mode.get(
+            mode,
+            {"n_candidates": 0, "unique_seqs": set(), "l0_seqs": set(), "n_l0_rows": 0, "fail_sig_seqs": set()},
+        )
+        pp = pred_by_mode.get(mode, {"n_preds": 0, "pred_strong_hits": 0, "max_ipsae": None, "seq_seeds": {}})
+
+        n_cands = int(cc["n_candidates"])
+        n_unique = len(cc["unique_seqs"])
+        seq_seeds: dict[tuple[str, str], dict[int, float]] = pp["seq_seeds"]
+        n_scored = len(seq_seeds)
+        n_preds = int(pp["n_preds"])
+
+        strong_seqs = 0
+        verified_floor_seqs = 0
+        seq_means: list[float] = []
+        for s_map in seq_seeds.values():
+            vals = list(s_map.values())
+            if not vals:
+                continue
+            seq_means.append(sum(vals) / len(vals))
+            if max(vals) >= 0.55:
+                strong_seqs += 1
+            off_vals = [s_map[s] for s in official_seeds if s in s_map]
+            if len(off_vals) >= 5 and min(off_vals) >= 0.55:
+                verified_floor_seqs += 1
+
+        avg_seq_ipsae = round(sum(seq_means) / len(seq_means), 4) if seq_means else None
+        strong_hit_rate = round(strong_seqs / n_scored, 3) if n_scored else 0.0
+        fail_rate = round(len(cc["fail_sig_seqs"]) / n_unique, 3) if n_unique else 0.0
         mean_norm = round(sum(aa["norm_scores"]) / len(aa["norm_scores"]), 3) if aa["norm_scores"] else None
         gpu_h = round(aa["gpu_hours"], 3)
         efficiency = round((mean_norm or 0.0) / max(0.25, gpu_h), 3) if aa["norm_scores"] else None
@@ -244,10 +296,19 @@ def compute_engine_scorecards(store: FlywheelStore) -> list[dict[str, Any]]:
             "total_arms": aa["total_arms"],
             "targets_covered": sorted(aa["targets"]),
             "candidates": n_cands,
-            "l0_keep": cc["n_l0"],
+            "candidate_rows": n_cands,
+            "unique_sequences": n_unique,
+            "scored_sequences": n_scored,
+            "l0_keep": len(cc["l0_seqs"]),
             "predictions": n_preds,
-            "strong_hits": pp["n_strong_hits"],
-            "avg_ipsae": avg_ipsae,
+            "prediction_rows": n_preds,
+            "strong_hits": strong_seqs,
+            "strong_sequences": strong_seqs,
+            "prediction_strong_hits": int(pp["pred_strong_hits"]),
+            "verified_floor_sequences": verified_floor_seqs,
+            "strong_hit_rate": strong_hit_rate,
+            "avg_ipsae": avg_seq_ipsae,
+            "avg_sequence_ipsae": avg_seq_ipsae,
             "max_ipsae": round(pp["max_ipsae"], 4) if pp["max_ipsae"] is not None else None,
             "fail_sig_rate": fail_rate,
             "gpu_hours": gpu_h,

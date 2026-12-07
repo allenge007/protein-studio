@@ -1,6 +1,7 @@
 """Composite compute backend routing Flywheel jobs across any number of independent providers."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from pathlib import Path
@@ -59,9 +60,18 @@ class CompositeComputeBackend:
             payload = json.loads(job.get("payload_json") or "{}")
         except ValueError:
             payload = {}
-        pid = payload.get("provider_id")
-        if pid and pid in self._by_id:
-            return self._by_id[pid]
+        pid = str(payload.get("provider_id") or "").strip()
+        if pid:
+            if pid in self._by_id:
+                return self._by_id[pid]
+            raise KeyError(f"Compute provider {pid!r} unavailable for job {job.get('job_id')}")
+        if payload.get("hub_job_id"):
+            if "compute_hub" in self._by_id:
+                return self._by_id["compute_hub"]
+            for p in self.providers:
+                if p.__class__.__name__ == "ComputeHubProvider":
+                    return p
+            raise KeyError(f"ComputeHub provider unavailable for job {job.get('job_id')} hub_job_id")
         # Backward compatibility: legacy jobs created before provider_id belong to ssh_cluster or first provider.
         if "ssh_cluster" in self._by_id:
             return self._by_id["ssh_cluster"]
@@ -69,13 +79,20 @@ class CompositeComputeBackend:
             raise RuntimeError("No compute providers configured")
         return self.providers[0]
 
-    def probe_gpus(self) -> list[dict[str, Any]]:
+    def probe_gpus(self, *, persist: bool = True) -> list[dict[str, Any]]:
         t0 = time.monotonic()
         merged_gpus: list[dict[str, Any]] = []
         merged_nodes: list[dict[str, Any]] = []
         for prov in self.providers:
             try:
-                gpus = prov.probe_gpus()
+                try:
+                    params = inspect.signature(prov.probe_gpus).parameters
+                    accepts_persist = ("persist" in params) or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    )
+                except (TypeError, ValueError):
+                    accepts_persist = False
+                gpus = prov.probe_gpus(persist=persist) if accepts_persist else prov.probe_gpus()
                 for g in gpus:
                     g.setdefault("provider_id", prov.provider_id)
                 merged_gpus.extend(gpus)
@@ -83,8 +100,69 @@ class CompositeComputeBackend:
             except Exception:
                 # Fail-soft per provider: an expired/unreachable cloud runtime must never block other nodes.
                 continue
-        self.monitor.update(merged_nodes, probe_duration_sec=time.monotonic() - t0)
+        if persist:
+            self.monitor.update(merged_nodes, probe_duration_sec=time.monotonic() - t0)
         return merged_gpus
+
+    def recover_pending_dispatch(self, job: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            payload = json.loads(job.get("payload_json") or "{}")
+            if not isinstance(payload, dict):
+                payload = {}
+        except (ValueError, TypeError):
+            payload = {}
+        pid = str(payload.get("provider_id") or "").strip()
+        candidates: list[ComputeProvider] = []
+        seen_provs: set[int] = set()
+        if pid:
+            hint = self._by_id.get(pid)
+            if hint is not None and hasattr(hint, "recover_pending_dispatch"):
+                candidates.append(hint)
+                seen_provs.add(id(hint))
+        hub_first: list[ComputeProvider] = []
+        others: list[ComputeProvider] = []
+        for prov in self.providers:
+            if id(prov) in seen_provs or not hasattr(prov, "recover_pending_dispatch"):
+                continue
+            seen_provs.add(id(prov))
+            if prov.provider_id == "compute_hub" or prov.__class__.__name__ == "ComputeHubProvider":
+                hub_first.append(prov)
+            else:
+                others.append(prov)
+        candidates.extend(hub_first)
+        candidates.extend(others)
+        blocked_res: dict[str, Any] | None = None
+        for prov in candidates:
+            res = prov.recover_pending_dispatch(job)
+            if res is None:
+                continue
+            st = str(res.get("status") or "").upper()
+            if st in {"RUNNING", "FAILED"}:
+                raw_payload = res.get("payload_json") or job.get("payload_json") or "{}"
+                try:
+                    pl = json.loads(raw_payload)
+                    if not isinstance(pl, dict):
+                        pl = {}
+                except (ValueError, TypeError):
+                    pl = {}
+                pl["provider_id"] = prov.provider_id
+                res = dict(res)
+                res["payload_json"] = json.dumps(pl, ensure_ascii=False)
+                return res
+            if st == "BLOCKED" and blocked_res is None:
+                blocked_res = res
+        return blocked_res
+
+    def gpu_supports_dispatch_recovery(self, gpu: dict[str, Any] | None) -> bool:
+        if not gpu:
+            return False
+        pid = str(gpu.get("provider_id") or "")
+        prov = self._by_id.get(pid)
+        if prov is None:
+            if not self.providers:
+                return False
+            prov = self.providers[0]
+        return hasattr(prov, "recover_pending_dispatch")
 
     def dispatch_job(self, job: dict[str, Any], gpu: dict[str, Any]) -> dict[str, Any]:
         pid = str(gpu.get("provider_id") or "")
@@ -95,13 +173,17 @@ class CompositeComputeBackend:
             prov = self.providers[0]
             pid = prov.provider_id
         res = prov.dispatch_job(job, gpu)
-        raw_payload = res.get("payload_json") or job.get("payload_json") or "{}"
-        try:
-            pl = json.loads(raw_payload)
-        except ValueError:
-            pl = {}
-        pl["provider_id"] = pid
-        res["payload_json"] = json.dumps(pl, ensure_ascii=False)
+        if str(res.get("status") or "").upper() != "BLOCKED":
+            raw_payload = res.get("payload_json") or job.get("payload_json") or "{}"
+            try:
+                pl = json.loads(raw_payload)
+                if not isinstance(pl, dict):
+                    pl = {}
+            except (ValueError, TypeError):
+                pl = {}
+            pl["provider_id"] = pid
+            res = dict(res)
+            res["payload_json"] = json.dumps(pl, ensure_ascii=False)
         return res
 
     def inspect_job(self, job: dict[str, Any]) -> dict[str, Any]:

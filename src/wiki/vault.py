@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -219,7 +220,9 @@ def read_vault_note(
     fp = _safe_note_path(vroot, rel_path)
     if not fp.is_file():
         raise FileNotFoundError(f"Vault note not found: {rel_path}")
-    raw = fp.read_text(encoding="utf-8")
+    raw_bytes = fp.read_bytes()
+    raw_sha = hashlib.sha256(raw_bytes).hexdigest()
+    raw = raw_bytes.decode("utf-8", errors="replace")
     all_lines = raw.splitlines()
     parsed = parse_markdown_note(raw, fallback_title=fp.stem)
 
@@ -234,6 +237,7 @@ def read_vault_note(
     return {
         "path": fp.relative_to(vroot).as_posix(),
         "abs_path": str(fp),
+        "sha256": raw_sha,
         "title": parsed["title"],
         "type": parsed["note_type"],
         "frontmatter": parsed["frontmatter"],

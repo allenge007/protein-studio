@@ -8,8 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import threading
 import time
 from typing import Any
+import uuid
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -68,6 +70,7 @@ CREATE TABLE IF NOT EXISTS candidates (
 );
 CREATE INDEX IF NOT EXISTS idx_cand_target_seq ON candidates(target_id, seq_sha256);
 CREATE INDEX IF NOT EXISTS idx_cand_arm_tier   ON candidates(arm_id, retention_tier);
+CREATE INDEX IF NOT EXISTS idx_cand_parent     ON candidates(parent_cid, candidate_id) WHERE parent_cid IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS predictions (
     prediction_id     TEXT PRIMARY KEY,
@@ -91,6 +94,7 @@ CREATE TABLE IF NOT EXISTS predictions (
     UNIQUE(candidate_id, protocol_digest, seed)
 );
 CREATE INDEX IF NOT EXISTS idx_pred_proto ON predictions(protocol_digest, ipsae_min);
+CREATE INDEX IF NOT EXISTS idx_pred_created ON predictions(created_at, prediction_id) WHERE ipsae_min IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS gpu_jobs (
     job_id            TEXT PRIMARY KEY,
@@ -110,6 +114,7 @@ CREATE TABLE IF NOT EXISTS gpu_jobs (
     started_at        TEXT,
     finished_at       TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_jobs_active_stage ON gpu_jobs(status, arm_id, target_id) WHERE status IN ('QUEUED','RUNNING');
 
 CREATE TABLE IF NOT EXISTS telemetry_snapshots (
     snap_id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,6 +129,7 @@ CREATE TABLE IF NOT EXISTS telemetry_snapshots (
     db_write_p99_ms   REAL NOT NULL,
     notes_json        TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_tel_window_end ON telemetry_snapshots(window_end, snap_id);
 
 CREATE TABLE IF NOT EXISTS rsi_events (
     event_id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -135,6 +141,7 @@ CREATE TABLE IF NOT EXISTS rsi_events (
     verification_status TEXT NOT NULL,
     created_at          TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_rsi_created ON rsi_events(created_at, event_id);
 
 CREATE TABLE IF NOT EXISTS system_flags (
     key        TEXT PRIMARY KEY,
@@ -160,7 +167,29 @@ CREATE TABLE IF NOT EXISTS director_runs (
     finished_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_director_started ON director_runs(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS shard_group_finalizations (
+    arm_id          TEXT NOT NULL,
+    shard_group_id  TEXT NOT NULL,
+    finalized_at    TEXT NOT NULL,
+    PRIMARY KEY (arm_id, shard_group_id)
+);
+
+CREATE TABLE IF NOT EXISTS pending_job_cleanups (
+    job_id            TEXT PRIMARY KEY,
+    scratch_dir       TEXT,
+    tar_path          TEXT,
+    job_snapshot_json TEXT,
+    cleanup_token     TEXT,
+    created_at        TEXT NOT NULL
+);
 """
+
+
+OFFICIAL_SEEDS: tuple[int, ...] = (42, 43, 44, 45, 46)
+FLOOR_MIN_SEEDS: int = 5
+_INIT_LOCKS_GUARD = threading.Lock()
+_INIT_LOCKS: dict[str, threading.Lock] = {}
 
 
 def utc_now() -> str:
@@ -170,44 +199,118 @@ def utc_now() -> str:
 class FlywheelStore:
     """SQLite WAL backing store with O(1) writes, global protocol caching, and cold archival."""
 
-    def __init__(self, db_path: Path | str):
+    def __init__(self, db_path: Path | str, *, read_only: bool = False):
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.init_schema()
+        self.read_only = bool(read_only)
+        if not self.read_only:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self.init_schema()
 
     def _connect(self) -> sqlite3.Connection:
+        if self.read_only:
+            uri = f"{self.db_path.resolve().as_uri()}?mode=ro"
+            con = sqlite3.connect(uri, uri=True, timeout=10.0)
+            con.row_factory = sqlite3.Row
+            con.execute("PRAGMA query_only=ON")
+            con.execute("PRAGMA busy_timeout=5000")
+            con.execute("PRAGMA temp_store=MEMORY")
+            return con
         con = sqlite3.connect(self.db_path, timeout=10.0)
         con.row_factory = sqlite3.Row
-        con.execute("PRAGMA journal_mode=WAL")
-        con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA busy_timeout=5000")
+        for attempt in range(25):
+            try:
+                con.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if ("locked" in str(exc).lower() or "busy" in str(exc).lower()) and attempt < 24:
+                    time.sleep(0.02 * (attempt + 1 if attempt < 8 else 8))
+                    continue
+                raise
+        con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA foreign_keys=ON")
         con.execute("PRAGMA temp_store=MEMORY")
         return con
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, commit_state: dict[str, Any] | None = None):
+        if commit_state is not None:
+            commit_state["committed"] = False
+            commit_state["commit_uncertain"] = False
         with closing(self._connect()) as con:
+            yield_done = False
+            rolled_back = False
             try:
                 con.execute("BEGIN IMMEDIATE")
                 yield con
+                yield_done = True
                 con.commit()
-            except Exception:
-                con.rollback()
+                if commit_state is not None:
+                    commit_state["committed"] = True
+            except BaseException:
+                if con.in_transaction:
+                    rolled_back = True
+                    con.rollback()
+                elif yield_done and not rolled_back and commit_state is not None:
+                    commit_state["commit_uncertain"] = True
                 raise
 
     def init_schema(self) -> None:
-        with closing(self._connect()) as con:
-            con.executescript(SCHEMA_SQL)
-            con.commit()
+        raw = str(self.db_path)
+        db_key = ":memory:" if raw == ":memory:" else str(self.db_path.resolve())
+        with _INIT_LOCKS_GUARD:
+            lk = _INIT_LOCKS.get(db_key)
+            if lk is None:
+                lk = threading.Lock()
+                _INIT_LOCKS[db_key] = lk
+        with lk:
+            for attempt in range(25):
+                try:
+                    with closing(self._connect()) as con:
+                        con.executescript(SCHEMA_SQL)
+                        try:
+                            con.execute("BEGIN IMMEDIATE")
+                            cols = {
+                                str(r["name"])
+                                for r in con.execute("PRAGMA table_info(pending_job_cleanups)").fetchall()
+                            }
+                            if "job_snapshot_json" not in cols:
+                                try:
+                                    con.execute("ALTER TABLE pending_job_cleanups ADD COLUMN job_snapshot_json TEXT")
+                                except sqlite3.OperationalError as exc:
+                                    if "duplicate column name" not in str(exc).lower():
+                                        raise
+                            if "cleanup_token" not in cols:
+                                try:
+                                    con.execute("ALTER TABLE pending_job_cleanups ADD COLUMN cleanup_token TEXT")
+                                except sqlite3.OperationalError as exc:
+                                    if "duplicate column name" not in str(exc).lower():
+                                        raise
+                            con.commit()
+                        except Exception:
+                            con.rollback()
+                            raise
+                    return
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if ("locked" in msg or "busy" in msg) and attempt < 24:
+                        time.sleep(0.02 * (attempt + 1 if attempt < 8 else 8))
+                        continue
+                    raise
 
-    def set_flag(self, key: str, value: Any) -> None:
-        with self.transaction() as db:
-            db.execute(
-                "INSERT INTO system_flags(key, value_json, updated_at) VALUES (?,?,?) "
-                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
-                (key, json.dumps(value, ensure_ascii=False), utc_now()),
-            )
+    def set_flag_locked(self, db: sqlite3.Connection, key: str, value: Any) -> None:
+        db.execute(
+            "INSERT INTO system_flags(key, value_json, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+            (key, json.dumps(value, ensure_ascii=False), utc_now()),
+        )
+
+    def set_flag(self, key: str, value: Any, *, db: sqlite3.Connection | None = None) -> None:
+        if db is not None:
+            self.set_flag_locked(db, key, value)
+            return
+        with self.transaction() as con:
+            self.set_flag_locked(con, key, value)
 
     def get_flag(self, key: str, default: Any = None) -> Any:
         with closing(self._connect()) as db:
@@ -275,20 +378,96 @@ class FlywheelStore:
                 (arm_id, target_id, parent_arm_id, epitope_id, engine_mode, json.dumps(recipe), status, priority_ucb, utc_now()),
             )
 
-    def update_arm(self, arm_id: str, **fields: Any) -> None:
+    _ALLOWED_ARM_FIELDS = {
+        "status", "round_idx", "best_floor_score", "best_single_score",
+        "stagnant_rounds", "gpu_hours_spent", "priority_ucb", "recipe_json",
+    }
+
+    def update_arm_locked(self, db: sqlite3.Connection, arm_id: str, **fields: Any) -> None:
         if not fields:
             return
-        allowed = {
-            "status", "round_idx", "best_floor_score", "best_single_score",
-            "stagnant_rounds", "gpu_hours_spent", "priority_ucb", "recipe_json",
-        }
-        bad = set(fields) - allowed
+        bad = set(fields) - self._ALLOWED_ARM_FIELDS
         if bad:
             raise ValueError(f"Disallowed arm fields: {sorted(bad)}")
         fields["updated_at"] = utc_now()
         cols = ", ".join(f"{k}=?" for k in fields)
+        db.execute(f"UPDATE arms SET {cols} WHERE arm_id=?", (*fields.values(), arm_id))
+
+    def update_arm(self, arm_id: str, **fields: Any) -> None:
+        if not fields:
+            return
         with self.transaction() as db:
-            db.execute(f"UPDATE arms SET {cols} WHERE arm_id=?", (*fields.values(), arm_id))
+            self.update_arm_locked(db, arm_id, **fields)
+
+    def is_shard_group_finalized_locked(self, db: sqlite3.Connection, arm_id: str, shard_group_id: str) -> bool:
+        sg = str(shard_group_id or "").strip()
+        if not sg:
+            return False
+        row = db.execute(
+            "SELECT 1 FROM shard_group_finalizations WHERE arm_id=? AND shard_group_id=? LIMIT 1",
+            (str(arm_id), sg),
+        ).fetchone()
+        return row is not None
+
+    def record_shard_group_finalized_locked(self, db: sqlite3.Connection, arm_id: str, shard_group_id: str) -> bool:
+        sg = str(shard_group_id or "").strip()
+        if not sg:
+            return False
+        cur = db.execute(
+            "INSERT OR IGNORE INTO shard_group_finalizations(arm_id, shard_group_id, finalized_at) VALUES (?,?,?)",
+            (str(arm_id), sg, utc_now()),
+        )
+        return int(cur.rowcount or 0) > 0
+
+    def record_candidate_locked(
+        self,
+        db: sqlite3.Connection,
+        candidate_id: str,
+        *,
+        target_id: str,
+        arm_id: str,
+        parent_backbone_id: str,
+        sequence: str,
+        t0_pass: bool,
+        parent_cid: str | None = None,
+        cluster_id: str | None = None,
+        cdr1: str | None = None,
+        cdr2: str | None = None,
+        cdr3: str | None = None,
+        generation_round: int = 0,
+        rejection_reasons: list[str] | None = None,
+        diagnostic_sig: str | None = None,
+        retention_tier: str = "AUDIT_ONLY",
+        cif_relpath: str | None = None,
+        pae_u8_relpath: str | None = None,
+    ) -> None:
+        seq = sequence.strip().upper()
+        seq_sha = hashlib.sha256(seq.encode()).hexdigest()
+        db.execute(
+            """
+            INSERT INTO candidates(candidate_id, target_id, arm_id, parent_cid, parent_backbone_id, cluster_id,
+                                   seq_sha256, sequence, cdr1, cdr2, cdr3, generation_round, t0_pass,
+                                   rejection_reasons, diagnostic_sig, retention_tier, cif_relpath, pae_u8_relpath, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(candidate_id) DO UPDATE SET
+                cluster_id=COALESCE(NULLIF(candidates.cluster_id, ''), NULLIF(excluded.cluster_id, '')),
+                t0_pass=excluded.t0_pass,
+                rejection_reasons=excluded.rejection_reasons,
+                diagnostic_sig=COALESCE(excluded.diagnostic_sig, candidates.diagnostic_sig),
+                retention_tier=CASE
+                    WHEN excluded.retention_tier='L0_KEEP' THEN 'L0_KEEP'
+                    ELSE candidates.retention_tier
+                END,
+                cif_relpath=COALESCE(excluded.cif_relpath, candidates.cif_relpath),
+                pae_u8_relpath=COALESCE(excluded.pae_u8_relpath, candidates.pae_u8_relpath)
+            """,
+            (
+                candidate_id, target_id, arm_id, parent_cid, parent_backbone_id, cluster_id,
+                seq_sha, seq, cdr1, cdr2, cdr3, int(generation_round), 1 if t0_pass else 0,
+                json.dumps(rejection_reasons or []), diagnostic_sig, retention_tier,
+                cif_relpath, pae_u8_relpath, utc_now(),
+            ),
+        )
 
     def record_candidate(
         self,
@@ -311,34 +490,77 @@ class FlywheelStore:
         cif_relpath: str | None = None,
         pae_u8_relpath: str | None = None,
     ) -> None:
-        seq = sequence.strip().upper()
-        seq_sha = hashlib.sha256(seq.encode()).hexdigest()
         with self.transaction() as db:
-            db.execute(
-                """
-                INSERT INTO candidates(candidate_id, target_id, arm_id, parent_cid, parent_backbone_id, cluster_id,
-                                       seq_sha256, sequence, cdr1, cdr2, cdr3, generation_round, t0_pass,
-                                       rejection_reasons, diagnostic_sig, retention_tier, cif_relpath, pae_u8_relpath, created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(candidate_id) DO UPDATE SET
-                    cluster_id=COALESCE(excluded.cluster_id, candidates.cluster_id),
-                    t0_pass=excluded.t0_pass,
-                    rejection_reasons=excluded.rejection_reasons,
-                    diagnostic_sig=COALESCE(excluded.diagnostic_sig, candidates.diagnostic_sig),
-                    retention_tier=CASE
-                        WHEN excluded.retention_tier='L0_KEEP' THEN 'L0_KEEP'
-                        ELSE candidates.retention_tier
-                    END,
-                    cif_relpath=COALESCE(excluded.cif_relpath, candidates.cif_relpath),
-                    pae_u8_relpath=COALESCE(excluded.pae_u8_relpath, candidates.pae_u8_relpath)
-                """,
-                (
-                    candidate_id, target_id, arm_id, parent_cid, parent_backbone_id, cluster_id,
-                    seq_sha, seq, cdr1, cdr2, cdr3, int(generation_round), 1 if t0_pass else 0,
-                    json.dumps(rejection_reasons or []), diagnostic_sig, retention_tier,
-                    cif_relpath, pae_u8_relpath, utc_now(),
-                ),
+            self.record_candidate_locked(
+                db,
+                candidate_id,
+                target_id=target_id,
+                arm_id=arm_id,
+                parent_backbone_id=parent_backbone_id,
+                sequence=sequence,
+                t0_pass=t0_pass,
+                parent_cid=parent_cid,
+                cluster_id=cluster_id,
+                cdr1=cdr1,
+                cdr2=cdr2,
+                cdr3=cdr3,
+                generation_round=generation_round,
+                rejection_reasons=rejection_reasons,
+                diagnostic_sig=diagnostic_sig,
+                retention_tier=retention_tier,
+                cif_relpath=cif_relpath,
+                pae_u8_relpath=pae_u8_relpath,
             )
+
+    def record_prediction_locked(
+        self,
+        db: sqlite3.Connection,
+        prediction_id: str,
+        *,
+        candidate_id: str,
+        protocol_digest: str,
+        seed: int,
+        tier: str,
+        ipsae_min: float | None,
+        ipsae_t_to_b: float | None = None,
+        ipsae_b_to_t: float | None = None,
+        ipsae_max: float | None = None,
+        plddt_binder: float | None = None,
+        plddt_complex: float | None = None,
+        assembly_status: str | None = None,
+        glycan_min_dist_a: float | None = None,
+        clash_pairs: int | None = None,
+        independent_delta: float | None = None,
+        peak_vram_mb: float | None = None,
+        inference_sec: float | None = None,
+    ) -> None:
+        db.execute(
+            """
+            INSERT INTO predictions(prediction_id, candidate_id, protocol_digest, seed, tier,
+                                    ipsae_min, ipsae_t_to_b, ipsae_b_to_t, ipsae_max, plddt_binder,
+                                    plddt_complex, assembly_status, glycan_min_dist_a, clash_pairs,
+                                    independent_delta, peak_vram_mb, inference_sec, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(candidate_id, protocol_digest, seed) DO UPDATE SET
+                ipsae_min=excluded.ipsae_min,
+                ipsae_t_to_b=COALESCE(excluded.ipsae_t_to_b, predictions.ipsae_t_to_b),
+                ipsae_b_to_t=COALESCE(excluded.ipsae_b_to_t, predictions.ipsae_b_to_t),
+                ipsae_max=COALESCE(excluded.ipsae_max, predictions.ipsae_max),
+                plddt_binder=COALESCE(excluded.plddt_binder, predictions.plddt_binder),
+                assembly_status=COALESCE(excluded.assembly_status, predictions.assembly_status),
+                glycan_min_dist_a=COALESCE(excluded.glycan_min_dist_a, predictions.glycan_min_dist_a),
+                clash_pairs=COALESCE(excluded.clash_pairs, predictions.clash_pairs),
+                independent_delta=COALESCE(excluded.independent_delta, predictions.independent_delta),
+                peak_vram_mb=COALESCE(excluded.peak_vram_mb, predictions.peak_vram_mb),
+                inference_sec=COALESCE(excluded.inference_sec, predictions.inference_sec)
+            """,
+            (
+                prediction_id, candidate_id, protocol_digest, int(seed), tier,
+                ipsae_min, ipsae_t_to_b, ipsae_b_to_t, ipsae_max, plddt_binder,
+                plddt_complex, assembly_status, glycan_min_dist_a, clash_pairs,
+                independent_delta, peak_vram_mb, inference_sec, utc_now(),
+            ),
+        )
 
     def record_prediction(
         self,
@@ -362,32 +584,25 @@ class FlywheelStore:
         inference_sec: float | None = None,
     ) -> None:
         with self.transaction() as db:
-            db.execute(
-                """
-                INSERT INTO predictions(prediction_id, candidate_id, protocol_digest, seed, tier,
-                                        ipsae_min, ipsae_t_to_b, ipsae_b_to_t, ipsae_max, plddt_binder,
-                                        plddt_complex, assembly_status, glycan_min_dist_a, clash_pairs,
-                                        independent_delta, peak_vram_mb, inference_sec, created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(candidate_id, protocol_digest, seed) DO UPDATE SET
-                    ipsae_min=excluded.ipsae_min,
-                    ipsae_t_to_b=COALESCE(excluded.ipsae_t_to_b, predictions.ipsae_t_to_b),
-                    ipsae_b_to_t=COALESCE(excluded.ipsae_b_to_t, predictions.ipsae_b_to_t),
-                    ipsae_max=COALESCE(excluded.ipsae_max, predictions.ipsae_max),
-                    plddt_binder=COALESCE(excluded.plddt_binder, predictions.plddt_binder),
-                    assembly_status=COALESCE(excluded.assembly_status, predictions.assembly_status),
-                    glycan_min_dist_a=COALESCE(excluded.glycan_min_dist_a, predictions.glycan_min_dist_a),
-                    clash_pairs=COALESCE(excluded.clash_pairs, predictions.clash_pairs),
-                    independent_delta=COALESCE(excluded.independent_delta, predictions.independent_delta),
-                    peak_vram_mb=COALESCE(excluded.peak_vram_mb, predictions.peak_vram_mb),
-                    inference_sec=COALESCE(excluded.inference_sec, predictions.inference_sec)
-                """,
-                (
-                    prediction_id, candidate_id, protocol_digest, int(seed), tier,
-                    ipsae_min, ipsae_t_to_b, ipsae_b_to_t, ipsae_max, plddt_binder,
-                    plddt_complex, assembly_status, glycan_min_dist_a, clash_pairs,
-                    independent_delta, peak_vram_mb, inference_sec, utc_now(),
-                ),
+            self.record_prediction_locked(
+                db,
+                prediction_id,
+                candidate_id=candidate_id,
+                protocol_digest=protocol_digest,
+                seed=seed,
+                tier=tier,
+                ipsae_min=ipsae_min,
+                ipsae_t_to_b=ipsae_t_to_b,
+                ipsae_b_to_t=ipsae_b_to_t,
+                ipsae_max=ipsae_max,
+                plddt_binder=plddt_binder,
+                plddt_complex=plddt_complex,
+                assembly_status=assembly_status,
+                glycan_min_dist_a=glycan_min_dist_a,
+                clash_pairs=clash_pairs,
+                independent_delta=independent_delta,
+                peak_vram_mb=peak_vram_mb,
+                inference_sec=inference_sec,
             )
 
     def lookup_cached_prediction(
@@ -406,6 +621,29 @@ class FlywheelStore:
             ).fetchone()
             return dict(row) if row else None
 
+    def enqueue_job_locked(
+        self,
+        db: sqlite3.Connection,
+        job_id: str,
+        *,
+        arm_id: str,
+        target_id: str,
+        requested_vram_gb: float,
+        n_preds_planned: int,
+        payload: dict[str, Any] | None = None,
+        status: str = "QUEUED",
+    ) -> None:
+        db.execute(
+            """
+            INSERT INTO gpu_jobs(job_id, arm_id, target_id, requested_vram_gb, n_preds_planned, status, payload_json, started_at)
+            VALUES (?,?,?,?,?,?,?,?)
+            """,
+            (
+                job_id, arm_id, target_id, float(requested_vram_gb), int(n_preds_planned),
+                status, json.dumps(payload or {}, ensure_ascii=False), utc_now(),
+            ),
+        )
+
     def enqueue_job(
         self,
         job_id: str,
@@ -418,32 +656,277 @@ class FlywheelStore:
         status: str = "QUEUED",
     ) -> None:
         with self.transaction() as db:
-            db.execute(
-                """
-                INSERT INTO gpu_jobs(job_id, arm_id, target_id, requested_vram_gb, n_preds_planned, status, payload_json, started_at)
-                VALUES (?,?,?,?,?,?,?,?)
-                """,
-                (
-                    job_id, arm_id, target_id, float(requested_vram_gb), int(n_preds_planned),
-                    status, json.dumps(payload or {}, ensure_ascii=False), utc_now(),
-                ),
+            self.enqueue_job_locked(
+                db,
+                job_id,
+                arm_id=arm_id,
+                target_id=target_id,
+                requested_vram_gb=requested_vram_gb,
+                n_preds_planned=n_preds_planned,
+                payload=payload,
+                status=status,
             )
 
-    def update_job(self, job_id: str, **fields: Any) -> None:
+    _ALLOWED_JOB_FIELDS = {
+        "host", "gpu_index", "pid", "requested_vram_gb", "observed_peak_mb",
+        "n_preds_done", "status", "remote_workdir", "error_summary", "started_at", "finished_at", "payload_json",
+    }
+
+    def update_job_locked(self, db: sqlite3.Connection, job_id: str, **fields: Any) -> None:
         if not fields:
             return
-        allowed = {
-            "host", "gpu_index", "pid", "requested_vram_gb", "observed_peak_mb",
-            "n_preds_done", "status", "remote_workdir", "error_summary", "started_at", "finished_at", "payload_json",
-        }
-        bad = set(fields) - allowed
+        bad = set(fields) - self._ALLOWED_JOB_FIELDS
         if bad:
             raise ValueError(f"Disallowed gpu_jobs fields: {sorted(bad)}")
         if "error_summary" in fields and fields["error_summary"] is not None:
             fields["error_summary"] = str(fields["error_summary"])[:512]
         cols = ", ".join(f"{k}=?" for k in fields)
+        db.execute(f"UPDATE gpu_jobs SET {cols} WHERE job_id=?", (*fields.values(), job_id))
+
+    def update_job(self, job_id: str, **fields: Any) -> None:
+        if not fields:
+            return
         with self.transaction() as db:
-            db.execute(f"UPDATE gpu_jobs SET {cols} WHERE job_id=?", (*fields.values(), job_id))
+            self.update_job_locked(db, job_id, **fields)
+
+    def enqueue_pending_job_cleanup_locked(
+        self,
+        db: sqlite3.Connection,
+        job_id: str,
+        *,
+        scratch_dir: str | None = None,
+        tar_path: str | None = None,
+        job_snapshot: dict[str, Any] | None = None,
+    ) -> str:
+        snap_json = json.dumps(job_snapshot, ensure_ascii=False) if job_snapshot is not None else None
+        tok = uuid.uuid4().hex
+        db.execute(
+            """
+            INSERT OR REPLACE INTO pending_job_cleanups(
+                job_id, scratch_dir, tar_path, job_snapshot_json, cleanup_token, created_at
+            )
+            VALUES (?,?,?,?,?,?)
+            """,
+            (str(job_id), scratch_dir, tar_path, snap_json, tok, utc_now()),
+        )
+        return tok
+
+    def list_pending_job_cleanups(self) -> list[dict[str, Any]]:
+        return self.query_all(
+            """
+            SELECT c.job_id, c.scratch_dir, c.tar_path, c.job_snapshot_json, c.cleanup_token, c.created_at,
+                   j.arm_id, j.target_id, j.host, j.gpu_index, j.remote_workdir, j.payload_json, j.status
+            FROM pending_job_cleanups c
+            LEFT JOIN gpu_jobs j ON c.job_id = j.job_id
+            ORDER BY c.created_at ASC
+            """
+        )
+
+    def mark_pending_job_cleanup_done(
+        self, job_id: str, *, cleanup_token: str | None = None
+    ) -> bool:
+        with self.transaction() as db:
+            if cleanup_token is not None:
+                cur = db.execute(
+                    "DELETE FROM pending_job_cleanups WHERE job_id=? AND cleanup_token=?",
+                    (str(job_id), str(cleanup_token)),
+                )
+            else:
+                cur = db.execute(
+                    "DELETE FROM pending_job_cleanups WHERE job_id=? AND cleanup_token IS NULL",
+                    (str(job_id),),
+                )
+            return int(cur.rowcount or 0) > 0
+
+    def claim_queued_job_for_dispatch_row(
+        self,
+        job_id: str,
+        *,
+        create_dispatch_key: bool = True,
+    ) -> tuple[str, dict[str, Any]] | None:
+        tok = uuid.uuid4().hex
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT * FROM gpu_jobs WHERE job_id=?",
+                (str(job_id),),
+            ).fetchone()
+            if row is None or str(row["status"] or "").upper() != "QUEUED":
+                return None
+            row_d = dict(row)
+            try:
+                p = json.loads(row_d.get("payload_json") or "{}")
+            except Exception:
+                p = {}
+            if not isinstance(p, dict):
+                p = {}
+            clean_p = dict(p)
+            clean_p.pop("_dispatch_claim", None)
+            clean_p.pop("_dispatch_key_fresh", None)
+            had_existing_key = bool(str(clean_p.get("pending_dispatch_key") or "").strip())
+            created_fresh = bool((not had_existing_key) and create_dispatch_key)
+            if created_fresh:
+                clean_p["pending_dispatch_key"] = (
+                    f"{job_id}:r{int(clean_p.get('retry_count') or 0)}:{uuid.uuid4().hex[:12]}"
+                )
+            p_claimed = dict(clean_p)
+            p_claimed["_dispatch_claim"] = tok
+            cur = db.execute(
+                "UPDATE gpu_jobs SET status='DISPATCHING', payload_json=? WHERE job_id=? AND status='QUEUED'",
+                (json.dumps(p_claimed, ensure_ascii=False), str(job_id)),
+            )
+            if cur.rowcount != 1:
+                return None
+            ret_p = dict(clean_p)
+            if created_fresh:
+                ret_p["_dispatch_key_fresh"] = True
+            row_d["status"] = "DISPATCHING"
+            row_d["payload_json"] = json.dumps(ret_p, ensure_ascii=False)
+            return tok, row_d
+
+    def ensure_dispatch_key_for_claim(self, job_id: str, claim_token: str) -> dict[str, Any] | None:
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT * FROM gpu_jobs WHERE job_id=?",
+                (str(job_id),),
+            ).fetchone()
+            if row is None or str(row["status"] or "").upper() != "DISPATCHING":
+                return None
+            row_d = dict(row)
+            try:
+                p = json.loads(row_d.get("payload_json") or "{}")
+            except Exception:
+                return None
+            if not isinstance(p, dict) or p.get("_dispatch_claim") != claim_token:
+                return None
+            had_existing = bool(str(p.get("pending_dispatch_key") or "").strip())
+            clean_p = dict(p)
+            clean_p.pop("_dispatch_claim", None)
+            clean_p.pop("_dispatch_key_fresh", None)
+            if not had_existing:
+                clean_p["pending_dispatch_key"] = (
+                    f"{job_id}:r{int(clean_p.get('retry_count') or 0)}:{uuid.uuid4().hex[:12]}"
+                )
+                p_upd = dict(clean_p)
+                p_upd["_dispatch_claim"] = claim_token
+                db.execute(
+                    "UPDATE gpu_jobs SET payload_json=? WHERE job_id=?",
+                    (json.dumps(p_upd, ensure_ascii=False), str(job_id)),
+                )
+            ret_p = dict(clean_p)
+            if not had_existing:
+                ret_p["_dispatch_key_fresh"] = True
+            row_d["payload_json"] = json.dumps(ret_p, ensure_ascii=False)
+            return row_d
+
+    def clear_fresh_dispatch_key_for_claim(self, job_id: str, claim_token: str) -> dict[str, Any] | None:
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT * FROM gpu_jobs WHERE job_id=?",
+                (str(job_id),),
+            ).fetchone()
+            if row is None or str(row["status"] or "").upper() != "DISPATCHING":
+                return None
+            row_d = dict(row)
+            try:
+                p = json.loads(row_d.get("payload_json") or "{}")
+            except Exception:
+                return None
+            if not isinstance(p, dict) or p.get("_dispatch_claim") != claim_token:
+                return None
+            clean_p = dict(p)
+            clean_p.pop("_dispatch_claim", None)
+            clean_p.pop("_dispatch_key_fresh", None)
+            clean_p.pop("pending_dispatch_key", None)
+            p_upd = dict(clean_p)
+            p_upd["_dispatch_claim"] = claim_token
+            db.execute(
+                "UPDATE gpu_jobs SET payload_json=? WHERE job_id=?",
+                (json.dumps(p_upd, ensure_ascii=False), str(job_id)),
+            )
+            row_d["payload_json"] = json.dumps(clean_p, ensure_ascii=False)
+            return row_d
+
+    def claim_queued_job_for_dispatch(self, job_id: str) -> str | None:
+        claimed = self.claim_queued_job_for_dispatch_row(job_id)
+        return claimed[0] if claimed is not None else None
+
+    def release_dispatch_claim(
+        self,
+        job_id: str,
+        claim_token: str,
+        *,
+        error_summary: str | None = None,
+        payload_json: str | None = None,
+        drop_dispatch_key: bool = False,
+    ) -> bool:
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT status, payload_json FROM gpu_jobs WHERE job_id=?",
+                (str(job_id),),
+            ).fetchone()
+            if row is None or str(row["status"] or "").upper() != "DISPATCHING":
+                return False
+            try:
+                cur_p = json.loads(row["payload_json"] or "{}")
+            except Exception:
+                return False
+            if not isinstance(cur_p, dict) or cur_p.get("_dispatch_claim") != claim_token:
+                return False
+            cur_ikey = cur_p.get("pending_dispatch_key")
+            raw_new = payload_json if payload_json is not None else (row["payload_json"] or "{}")
+            try:
+                new_p = json.loads(raw_new)
+            except Exception:
+                new_p = {}
+            if not isinstance(new_p, dict):
+                new_p = {}
+            new_p.pop("_dispatch_claim", None)
+            new_p.pop("_dispatch_key_fresh", None)
+            if drop_dispatch_key:
+                new_p.pop("pending_dispatch_key", None)
+            elif cur_ikey and not new_p.get("pending_dispatch_key"):
+                new_p["pending_dispatch_key"] = cur_ikey
+            upd: dict[str, Any] = {
+                "status": "QUEUED",
+                "payload_json": json.dumps(new_p, ensure_ascii=False),
+            }
+            if error_summary is not None:
+                upd["error_summary"] = error_summary
+            self.update_job_locked(db, str(job_id), **upd)
+            return True
+
+    def finalize_dispatch_claim_locked(
+        self,
+        db: sqlite3.Connection,
+        job_id: str,
+        claim_token: str,
+        **fields: Any,
+    ) -> bool:
+        row = db.execute(
+            "SELECT status, payload_json FROM gpu_jobs WHERE job_id=?",
+            (str(job_id),),
+        ).fetchone()
+        if row is None or str(row["status"] or "").upper() != "DISPATCHING":
+            return False
+        try:
+            cur_p = json.loads(row["payload_json"] or "{}")
+        except Exception:
+            return False
+        if not isinstance(cur_p, dict) or cur_p.get("_dispatch_claim") != claim_token:
+            return False
+        upd = dict(fields)
+        raw_p = upd.get("payload_json") if "payload_json" in upd else (row["payload_json"] or "{}")
+        try:
+            new_p = json.loads(raw_p)
+        except Exception:
+            new_p = {}
+        if isinstance(new_p, dict):
+            new_p.pop("_dispatch_claim", None)
+            new_p.pop("pending_dispatch_key", None)
+            new_p.pop("_dispatch_key_fresh", None)
+            upd["payload_json"] = json.dumps(new_p, ensure_ascii=False)
+        self.update_job_locked(db, str(job_id), **upd)
+        return True
 
     def record_telemetry(self, snap: dict[str, Any]) -> int:
         with self.transaction() as db:
@@ -463,6 +946,31 @@ class FlywheelStore:
             )
             return int(cur.lastrowid)
 
+    def record_rsi_event_locked(
+        self,
+        db: sqlite3.Connection,
+        *,
+        layer: str,
+        target_id: str | None,
+        trigger_metric: str,
+        before: dict[str, Any],
+        after: dict[str, Any],
+        verification_status: str,
+    ) -> int:
+        cur = db.execute(
+            """
+            INSERT INTO rsi_events(layer, target_id, trigger_metric, before_json, after_json, verification_status, created_at)
+            VALUES (?,?,?,?,?,?,?)
+            """,
+            (
+                layer, target_id, trigger_metric,
+                json.dumps(before, ensure_ascii=False),
+                json.dumps(after, ensure_ascii=False),
+                verification_status, utc_now(),
+            ),
+        )
+        return int(cur.lastrowid)
+
     def record_rsi_event(
         self,
         *,
@@ -472,96 +980,178 @@ class FlywheelStore:
         before: dict[str, Any],
         after: dict[str, Any],
         verification_status: str,
+        db: sqlite3.Connection | None = None,
     ) -> int:
-        with self.transaction() as db:
-            cur = db.execute(
-                """
-                INSERT INTO rsi_events(layer, target_id, trigger_metric, before_json, after_json, verification_status, created_at)
-                VALUES (?,?,?,?,?,?,?)
-                """,
-                (
-                    layer, target_id, trigger_metric,
-                    json.dumps(before, ensure_ascii=False),
-                    json.dumps(after, ensure_ascii=False),
-                    verification_status, utc_now(),
-                ),
+        if db is not None:
+            return self.record_rsi_event_locked(
+                db,
+                layer=layer,
+                target_id=target_id,
+                trigger_metric=trigger_metric,
+                before=before,
+                after=after,
+                verification_status=verification_status,
             )
-            return int(cur.lastrowid)
+        with self.transaction() as con:
+            return self.record_rsi_event_locked(
+                con,
+                layer=layer,
+                target_id=target_id,
+                trigger_metric=trigger_metric,
+                before=before,
+                after=after,
+                verification_status=verification_status,
+            )
+
+    def top_candidates_locked(self, db: sqlite3.Connection, target_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = db.execute(
+            """
+            SELECT c.*, COUNT(p.prediction_id) AS n_seeds,
+                   AVG(p.ipsae_min) AS ipsae_mean,
+                   MIN(p.ipsae_min) AS ipsae_worst,
+                   MAX(p.ipsae_min) AS ipsae_best
+            FROM candidates c
+            JOIN predictions p ON c.candidate_id = p.candidate_id
+            WHERE c.target_id=? AND c.t0_pass=1 AND p.ipsae_min IS NOT NULL
+            GROUP BY c.candidate_id
+            ORDER BY ipsae_worst DESC, ipsae_mean DESC
+            LIMIT ?
+            """,
+            (target_id, int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def top_candidates(self, target_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         with closing(self._connect()) as db:
-            rows = db.execute(
-                """
-                SELECT c.*, COUNT(p.prediction_id) AS n_seeds,
-                       AVG(p.ipsae_min) AS ipsae_mean,
-                       MIN(p.ipsae_min) AS ipsae_worst,
-                       MAX(p.ipsae_min) AS ipsae_best
-                FROM candidates c
-                JOIN predictions p ON c.candidate_id = p.candidate_id
-                WHERE c.target_id=? AND c.t0_pass=1 AND p.ipsae_min IS NOT NULL
-                GROUP BY c.candidate_id
-                ORDER BY ipsae_worst DESC, ipsae_mean DESC
-                LIMIT ?
-                """,
-                (target_id, int(limit)),
-            ).fetchall()
-            return [dict(r) for r in rows]
+            return self.top_candidates_locked(db, target_id, limit=limit)
 
     def map_elites_grid(self, target_id: str, *, limit_clusters: int = 20) -> list[dict[str, Any]]:
-        """Return MAP-Elites Pareto leaders: best candidate per sequence-identity cluster niche."""
+        """Return MAP-Elites Pareto leaders: best unique sequence per cluster niche.
+
+        Merges predictions across aliases sharing (target_id, seq_sha256), ranks verified
+        5-seed Floor leaders strictly above partial/single-seed candidates, and falls back
+        to parent family when cluster_id has not been assigned yet.
+        """
         with closing(self._connect()) as db:
             trow = db.execute("SELECT ctrl_ipsae_min FROM targets WHERE target_id=?", (target_id,)).fetchone()
             ctrl = float(trow["ctrl_ipsae_min"]) if trow and trow["ctrl_ipsae_min"] else None
             rows = db.execute(
                 """
                 SELECT c.candidate_id, c.target_id, c.arm_id, c.cluster_id, c.parent_cid,
-                       c.parent_backbone_id, c.generation_round, c.retention_tier,
-                       c.cif_relpath, c.pae_u8_relpath, c.cdr3, LENGTH(c.sequence) AS seq_len,
+                       c.parent_backbone_id, c.seq_sha256, c.cif_relpath, c.pae_u8_relpath,
+                       LENGTH(c.sequence) AS seq_len, c.created_at,
                        a.engine_mode,
-                       COUNT(p.prediction_id) AS n_seeds,
-                       AVG(p.ipsae_min) AS ipsae_mean,
-                       MIN(p.ipsae_min) AS ipsae_worst,
-                       MAX(p.ipsae_min) AS ipsae_best,
-                       AVG(p.plddt_binder) AS plddt_mean
+                       p.seed, p.ipsae_min, p.plddt_binder, p.created_at AS pred_created_at
                 FROM candidates c
                 LEFT JOIN arms a ON c.arm_id = a.arm_id
                 JOIN predictions p ON c.candidate_id = p.candidate_id
                 WHERE c.target_id=? AND c.t0_pass=1 AND p.ipsae_min IS NOT NULL
-                GROUP BY c.candidate_id
-                ORDER BY ipsae_worst DESC, ipsae_mean DESC
+                ORDER BY p.created_at DESC, c.created_at ASC
                 """,
                 (target_id,),
             ).fetchall()
-        by_cluster: dict[str, dict[str, Any]] = {}
-        cluster_counts: dict[str, int] = {}
+
+        # First collapse all candidate rows & predictions by unique sequence (seq_sha256)
+        by_seq: dict[str, dict[str, Any]] = {}
         for r in rows:
             d = dict(r)
-            cl = str(d.get("cluster_id") or d["candidate_id"])
-            cluster_counts[cl] = cluster_counts.get(cl, 0) + 1
-            if cl not in by_cluster:
-                worst = float(d["ipsae_worst"])
-                by_cluster[cl] = {
-                    "cluster_id": cl,
+            sha = str(d["seq_sha256"])
+            entry = by_seq.get(sha)
+            if entry is None:
+                entry = {
+                    "seq_sha256": sha,
+                    "seq_key": sha[:10],
                     "candidate_id": d["candidate_id"],
                     "arm_id": d["arm_id"],
                     "engine_mode": d.get("engine_mode") or "SEED",
+                    "cluster_id": (d.get("cluster_id") or "").strip(),
+                    "parent_cid": (d.get("parent_cid") or "").strip(),
                     "seq_len": int(d["seq_len"]),
-                    "n_seeds": int(d["n_seeds"]),
-                    "ipsae_worst": round(worst, 4),
-                    "ipsae_mean": round(float(d["ipsae_mean"]), 4),
-                    "ipsae_best": round(float(d["ipsae_best"]), 4),
-                    "plddt_mean": round(float(d["plddt_mean"]), 2) if d.get("plddt_mean") is not None else None,
-                    "ctrl_ratio": round(worst / ctrl, 3) if ctrl else None,
-                    "has_cif": bool(d.get("cif_relpath")),
-                    "has_pae": bool(d.get("pae_u8_relpath")),
                     "cif_relpath": d.get("cif_relpath"),
                     "pae_u8_relpath": d.get("pae_u8_relpath"),
+                    "seed_scores": {},
+                    "plddt_vals": [],
                 }
+                by_seq[sha] = entry
+            else:
+                if not entry["cluster_id"] and (d.get("cluster_id") or "").strip():
+                    entry["cluster_id"] = str(d["cluster_id"]).strip()
+                if not entry["cif_relpath"] and d.get("cif_relpath"):
+                    entry["cif_relpath"] = d["cif_relpath"]
+                    entry["candidate_id"] = d["candidate_id"]
+                if not entry["pae_u8_relpath"] and d.get("pae_u8_relpath"):
+                    entry["pae_u8_relpath"] = d["pae_u8_relpath"]
+
+            seed = int(d["seed"])
+            # Rows ordered by pred_created_at DESC so first seen per seed is latest
+            if seed not in entry["seed_scores"]:
+                entry["seed_scores"][seed] = float(d["ipsae_min"])
+                if d.get("plddt_binder") is not None:
+                    entry["plddt_vals"].append(float(d["plddt_binder"]))
+
+        seq_items: list[dict[str, Any]] = []
+        for entry in by_seq.values():
+            seed_scores: dict[int, float] = entry["seed_scores"]
+            official_scores = [seed_scores[s] for s in OFFICIAL_SEEDS if s in seed_scores]
+            n_official = len(official_scores)
+            n_seeds = n_official if n_official > 0 else len(seed_scores)
+            active_vals = official_scores if n_official > 0 else list(seed_scores.values())
+            worst = min(active_vals)
+            mean = sum(active_vals) / len(active_vals)
+            best = max(active_vals)
+            is_verified = n_official >= FLOOR_MIN_SEEDS
+            assigned_cl = entry["cluster_id"]
+            cl = assigned_cl or entry["parent_cid"] or entry["seq_key"]
+            seq_items.append({
+                "cluster_id": cl,
+                "cluster_source": "assigned" if assigned_cl else "family_fallback",
+                "seq_key": entry["seq_key"],
+                "candidate_id": entry["candidate_id"],
+                "arm_id": entry["arm_id"],
+                "engine_mode": entry["engine_mode"],
+                "seq_len": entry["seq_len"],
+                "n_seeds": n_seeds,
+                "is_verified_floor": is_verified,
+                "ipsae_worst": round(worst, 4),
+                "ipsae_mean": round(mean, 4),
+                "ipsae_best": round(best, 4),
+                "plddt_mean": round(sum(entry["plddt_vals"]) / len(entry["plddt_vals"]), 2) if entry["plddt_vals"] else None,
+                "ctrl_ratio": round(worst / ctrl, 3) if ctrl else None,
+                "has_cif": bool(entry["cif_relpath"]),
+                "has_pae": bool(entry["pae_u8_relpath"]),
+                "cif_relpath": entry["cif_relpath"],
+                "pae_u8_relpath": entry["pae_u8_relpath"],
+            })
+
+        seq_items.sort(
+            key=lambda x: (
+                0 if x["is_verified_floor"] else (1 if x["n_seeds"] >= 2 else 2),
+                -x["ipsae_worst"],
+                -x["ipsae_mean"],
+                x["seq_key"],
+            )
+        )
+
+        by_cluster: dict[str, dict[str, Any]] = {}
+        cluster_counts: dict[str, int] = {}
+        for item in seq_items:
+            cl = item["cluster_id"]
+            cluster_counts[cl] = cluster_counts.get(cl, 0) + 1
+            if cl not in by_cluster:
+                by_cluster[cl] = item
+
         elites = []
         for cl, item in by_cluster.items():
             item["cluster_members"] = cluster_counts[cl]
             elites.append(item)
-        elites.sort(key=lambda x: (-x["ipsae_worst"], -x["ipsae_mean"], x["cluster_id"]))
+        elites.sort(
+            key=lambda x: (
+                0 if x["is_verified_floor"] else (1 if x["n_seeds"] >= 2 else 2),
+                -x["ipsae_worst"],
+                -x["ipsae_mean"],
+                x["cluster_id"],
+            )
+        )
         return elites[: int(limit_clusters)]
 
     def query_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -569,35 +1159,66 @@ class FlywheelStore:
             return [dict(r) for r in db.execute(sql, params).fetchall()]
 
     def archive_cold_records(self, archive_dir: Path, *, older_than_days: int = 7) -> dict[str, Any]:
-        """Archive terminal AUDIT_ONLY rows older than N days to compressed Parquet and VACUUM."""
+        """Export cold AUDIT_ONLY candidate & prediction rows to Parquet while keeping SQLite lineage intact."""
         archive_dir.mkdir(parents=True, exist_ok=True)
         cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
         with closing(self._connect()) as db:
-            rows = [
-                dict(r) for r in db.execute(
-                    """
-                    SELECT c.* FROM candidates c
-                    JOIN arms a ON c.arm_id = a.arm_id
-                    WHERE a.status IN ('CONVERGED', 'STOPPED')
-                      AND c.retention_tier = 'AUDIT_ONLY'
-                      AND c.created_at < ?
-                    """,
-                    (cutoff,),
-                ).fetchall()
-            ]
+            db.execute("BEGIN")
+            try:
+                rows = [
+                    dict(r) for r in db.execute(
+                        """
+                        SELECT c.* FROM candidates c
+                        JOIN arms a ON c.arm_id = a.arm_id
+                        WHERE a.status IN ('CONVERGED', 'STOPPED')
+                          AND c.retention_tier = 'AUDIT_ONLY'
+                          AND c.created_at < ?
+                        """,
+                        (cutoff,),
+                    ).fetchall()
+                ]
+                pred_rows = (
+                    [
+                        dict(r) for r in db.execute(
+                            """
+                            SELECT p.* FROM predictions p
+                            JOIN candidates c ON p.candidate_id = c.candidate_id
+                            JOIN arms a ON c.arm_id = a.arm_id
+                            WHERE a.status IN ('CONVERGED', 'STOPPED')
+                              AND c.retention_tier = 'AUDIT_ONLY'
+                              AND c.created_at < ?
+                            """,
+                            (cutoff,),
+                        ).fetchall()
+                    ]
+                    if rows
+                    else []
+                )
+            finally:
+                if db.in_transaction:
+                    db.rollback()
         if not rows:
-            return {"archived": 0, "parquet": None}
+            return {
+                "archived": 0,
+                "archived_predictions": 0,
+                "deleted_rows": 0,
+                "parquet": None,
+                "predictions_parquet": None,
+            }
         tag = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
         pq_path = archive_dir / f"cold_audit_{tag}.parquet"
-        table = pa.Table.from_pylist(rows)
-        pq.write_table(table, pq_path, compression="zstd")
-        cids = [r["candidate_id"] for r in rows]
-        with self.transaction() as db:
-            db.executemany("DELETE FROM predictions WHERE candidate_id=?", [(cid,) for cid in cids])
-            db.executemany("DELETE FROM candidates WHERE candidate_id=?", [(cid,) for cid in cids])
-        with closing(self._connect()) as db:
-            db.execute("VACUUM")
-        return {"archived": len(rows), "parquet": str(pq_path)}
+        pq.write_table(pa.Table.from_pylist(rows), pq_path, compression="zstd")
+        pred_pq_path: Path | None = None
+        if pred_rows:
+            pred_pq_path = archive_dir / f"cold_predictions_{tag}.parquet"
+            pq.write_table(pa.Table.from_pylist(pred_rows), pred_pq_path, compression="zstd")
+        return {
+            "archived": len(rows),
+            "archived_predictions": len(pred_rows),
+            "deleted_rows": 0,
+            "parquet": str(pq_path),
+            "predictions_parquet": str(pred_pq_path) if pred_pq_path else None,
+        }
 
     def import_from_final_export(self, summary_csv: Path, shared_root: Path | None = None) -> dict[str, int]:
         """Bootstrap the 7 tracks + verified Top-20 L0 assets from a submission final_export CSV."""

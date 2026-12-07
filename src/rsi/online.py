@@ -50,15 +50,19 @@ def collect_telemetry_snapshot(
 
     good_cands = store.query_all(
         """
-        SELECT c.candidate_id, c.cluster_id, c.target_id, MAX(p.ipsae_min) AS best
+        SELECT c.target_id, c.seq_sha256,
+               MAX(NULLIF(c.cluster_id, '')) AS cluster_id,
+               MAX(p.ipsae_min) AS best
         FROM candidates c
         JOIN predictions p ON c.candidate_id = p.candidate_id
-        WHERE p.ipsae_min >= 0.45
-        GROUP BY c.candidate_id
+        WHERE c.t0_pass=1 AND p.ipsae_min >= 0.45
+        GROUP BY c.target_id, c.seq_sha256
         """
     )
-    clusters = [f"{r['target_id']}:{r['cluster_id'] or r['candidate_id']}" for r in good_cands]
-    div_entropy = round(_shannon_entropy(clusters), 4)
+    assigned_clusters = [f"{r['target_id']}:{r['cluster_id']}" for r in good_cands if r.get("cluster_id")]
+    unclustered_cnt = len(good_cands) - len(assigned_clusters)
+    cluster_cov = round(len(assigned_clusters) / len(good_cands), 4) if good_cands else 1.0
+    div_entropy = round(_shannon_entropy(assigned_clusters), 4) if assigned_clusters else 0.0
     disk_gb = round(dir_bytes(Path(root_dir)) / (1024 ** 3), 4)
     eff_tokens = int(tokens_total) if int(tokens_total) > 0 else store.director_tokens_since(start)
     tokens_per_eval = round(eff_tokens / max(1, valid_evals), 2)
@@ -76,6 +80,8 @@ def collect_telemetry_snapshot(
         "notes": {
             "scaffold_diversity_entropy": div_entropy,
             "good_candidate_count": len(good_cands),
+            "cluster_coverage_ratio": cluster_cov,
+            "unclustered_good_count": unclustered_cnt,
             "limiter": limiter_snapshot or {},
             "memory": memory_stats or {},
         },
@@ -175,10 +181,15 @@ def reallocate_ucb_priorities(
 
         cl_rows = store.query_all(
             """
-            SELECT c.cluster_id, COUNT(*) AS cnt FROM candidates c
-            JOIN predictions p ON c.candidate_id = p.candidate_id
-            WHERE c.target_id=? AND p.ipsae_min >= 0.45
-            GROUP BY c.cluster_id
+            SELECT cl, COUNT(*) AS cnt FROM (
+                SELECT c.seq_sha256, MAX(NULLIF(c.cluster_id, '')) AS cl
+                FROM candidates c
+                JOIN predictions p ON c.candidate_id = p.candidate_id
+                WHERE c.target_id=? AND c.t0_pass=1 AND p.ipsae_min >= 0.45
+                GROUP BY c.seq_sha256
+            )
+            WHERE cl IS NOT NULL AND cl != ''
+            GROUP BY cl
             """,
             (arm["target_id"],),
         )
@@ -205,8 +216,66 @@ def detect_and_retire_converged_arms(
     stagnant_limit: int = 2,
     memory_store: Any | None = None,
 ) -> list[str]:
-    """Mark ACTIVE refinement arms CONVERGED after two rounds with floor gain <= noise band and feed Horon ACE counters."""
+    """Mark ACTIVE refinement arms CONVERGED after stagnant rounds and retire exhausted BREADTH_DE_NOVO arms."""
     retired = []
+    # Also check BREADTH_DE_NOVO arms that hit max_rounds, consecutive empty rounds, or drained generation_halted
+    breadth_arms = store.query_all("SELECT * FROM arms WHERE status='ACTIVE' AND engine_mode='BREADTH_DE_NOVO'")
+    for b_arm in breadth_arms:
+        try:
+            recipe = json.loads(b_arm.get("recipe_json") or "{}")
+        except json.JSONDecodeError:
+            recipe = {}
+        max_rounds = recipe.get("max_rounds")
+        max_empty = int(recipe.get("max_consecutive_empty_rounds", 2))
+        should_retire = False
+        reason = ""
+        if max_rounds is not None and int(b_arm["round_idx"]) >= int(max_rounds):
+            should_retire = True
+            reason = "MAX_ROUNDS_REACHED"
+        elif int(b_arm.get("stagnant_rounds") or 0) >= max_empty:
+            should_retire = True
+            reason = "CONSECUTIVE_EMPTY_ROUNDS"
+        elif recipe.get("generation_halted"):
+            active_j = store.query_all(
+                "SELECT 1 FROM gpu_jobs WHERE arm_id=? AND status IN ('QUEUED','DISPATCHING','RUNNING') LIMIT 1",
+                (b_arm["arm_id"],),
+            )
+            if not active_j:
+                should_retire = True
+                reason = "DRAINED_AFTER_GENERATION_HALT"
+        if should_retire:
+            recipe.setdefault("converged_reason", reason)
+            committed_retire = False
+            with store.transaction() as db:
+                if reason == "DRAINED_AFTER_GENERATION_HALT":
+                    active_now = db.execute(
+                        "SELECT 1 FROM gpu_jobs WHERE arm_id=? AND status IN ('QUEUED','DISPATCHING','RUNNING') LIMIT 1",
+                        (b_arm["arm_id"],),
+                    ).fetchone()
+                    if active_now is not None:
+                        continue
+                cur_arm = db.execute("SELECT status FROM arms WHERE arm_id=?", (b_arm["arm_id"],)).fetchone()
+                if cur_arm is None or cur_arm["status"] != "ACTIVE":
+                    continue
+                store.update_arm_locked(
+                    db,
+                    b_arm["arm_id"],
+                    status="CONVERGED",
+                    recipe_json=json.dumps(recipe, ensure_ascii=False),
+                )
+                store.record_rsi_event(
+                    layer="L3A_ONLINE",
+                    target_id=b_arm["target_id"],
+                    trigger_metric="breadth_arm_exhausted",
+                    before={"arm_id": b_arm["arm_id"], "status": "ACTIVE", "round_idx": b_arm["round_idx"]},
+                    after={"arm_id": b_arm["arm_id"], "status": "CONVERGED", "reason": reason},
+                    verification_status="APPLIED",
+                    db=db,
+                )
+                committed_retire = True
+            if committed_retire:
+                retired.append(str(b_arm["arm_id"]))
+
     arms = store.query_all("SELECT * FROM arms WHERE status='ACTIVE' AND engine_mode != 'BREADTH_DE_NOVO'")
     for arm in arms:
         prev_record = store.get_flag(f"arm_prev_floor:{arm['arm_id']}")
@@ -222,10 +291,32 @@ def detect_and_retire_converged_arms(
             continue
         delta = cur_floor - float(prev_record["floor"])
         stagnant = int(arm["stagnant_rounds"]) + 1 if delta <= noise_band else 0
-        store.set_flag(f"arm_prev_floor:{arm['arm_id']}", {"floor": max(cur_floor, float(prev_record["floor"])), "round": round_idx})
+        next_flag = {"floor": max(cur_floor, float(prev_record["floor"])), "round": round_idx}
 
-        # Feed ACE empirical outcome back to any linked Horon recipe concept
-        if memory_store is not None:
+        committed_tx = False
+        did_retire = stagnant >= stagnant_limit
+        with store.transaction() as db:
+            cur_arm = db.execute("SELECT status FROM arms WHERE arm_id=?", (arm["arm_id"],)).fetchone()
+            if cur_arm is None or cur_arm["status"] != "ACTIVE":
+                continue
+            store.set_flag_locked(db, f"arm_prev_floor:{arm['arm_id']}", next_flag)
+            if did_retire:
+                store.update_arm_locked(db, arm["arm_id"], status="CONVERGED", stagnant_rounds=stagnant)
+                store.record_rsi_event(
+                    layer="L3A_ONLINE",
+                    target_id=arm["target_id"],
+                    trigger_metric="delta_floor_per_gpu_hr",
+                    before={"arm_id": arm["arm_id"], "status": "ACTIVE", "floor": prev_record["floor"]},
+                    after={"arm_id": arm["arm_id"], "status": "CONVERGED", "floor": cur_floor, "delta": round(delta, 4)},
+                    verification_status="APPLIED",
+                    db=db,
+                )
+            else:
+                store.update_arm_locked(db, arm["arm_id"], stagnant_rounds=stagnant)
+            committed_tx = True
+
+        # Feed ACE empirical outcome back to any linked Horon recipe concept after DB commit
+        if committed_tx and memory_store is not None:
             recipe = json.loads(arm.get("recipe_json") or "{}")
             linked_concept = recipe.get("memory_concept")
             if not linked_concept:
@@ -245,19 +336,8 @@ def detect_and_retire_converged_arms(
                     },
                 )
 
-        if stagnant >= stagnant_limit:
-            store.update_arm(arm["arm_id"], status="CONVERGED", stagnant_rounds=stagnant)
-            store.record_rsi_event(
-                layer="L3A_ONLINE",
-                target_id=arm["target_id"],
-                trigger_metric="delta_floor_per_gpu_hr",
-                before={"arm_id": arm["arm_id"], "status": "ACTIVE", "floor": prev_record["floor"]},
-                after={"arm_id": arm["arm_id"], "status": "CONVERGED", "floor": cur_floor, "delta": round(delta, 4)},
-                verification_status="APPLIED",
-            )
+        if committed_tx and did_retire:
             retired.append(arm["arm_id"])
-        else:
-            store.update_arm(arm["arm_id"], stagnant_rounds=stagnant)
     return retired
 
 

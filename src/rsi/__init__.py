@@ -39,6 +39,7 @@ def resolve_review_approve(
     snapshot_id: int | None = None,
     *,
     approve_all: bool = False,
+    exclude_pre_approval: bool = False,
     git_commit_l3b: bool = False,
 ) -> dict[str, Any]:
     """Approve & commit pending Horon concepts, strategy policy shifts, or verified L3b proposals."""
@@ -52,7 +53,12 @@ def resolve_review_approve(
             return apply_archived_patch(project_root, store, pid, git_commit=git_commit_l3b)
         return None
 
-    return memory.approve_review(snapshot_id, approve_all=approve_all, apply_callback=_apply)
+    return memory.approve_review(
+        snapshot_id,
+        approve_all=approve_all,
+        exclude_pre_approval=exclude_pre_approval,
+        apply_callback=_apply,
+    )
 
 
 def resolve_review_rollback(

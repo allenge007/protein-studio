@@ -1,6 +1,7 @@
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { BookOpen, Bot, Cpu, GitBranch, Play, Server, Sliders, Sparkles, Zap } from "lucide-react";
-import { Button, Empty, Meter, Panel, SearchField, Segments, Stat, Tag, useToast } from "./ui";
+import { Sparkline } from "@/components/charts/sparkline";
+import { Button, ConfirmModal, Empty, Meter, Panel, SearchField, Segments, Stat, Tag, useToast } from "./ui";
 import {
   postJson,
   useApiResource,
@@ -11,38 +12,15 @@ import {
   type ResearchAgendaItem,
   type StrategyPolicy,
   type TelemetryPayload,
+  type TimeWindow,
 } from "./api";
 import { fmtTime } from "./domain";
 
-function MiniSparkline({ values, accent }: { values: number[]; accent?: string }) {
-  const gradId = useId();
-  if (values.length < 2) return <div className="fw-spark-empty">采样累积中</div>;
-  const w = 160;
-  const h = 36;
-  const pad = 4;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const coords = values.map((v, i) => ({
-    x: (i / (values.length - 1)) * w,
-    y: h - pad - ((v - min) / span) * (h - pad * 2),
-  }));
-  const pts = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-  const area = `M 0 ${h} L ${coords.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" L ")} L ${w} ${h} Z`;
-  const last = coords[coords.length - 1];
-  return (
-    <svg className="fw-spark" viewBox={`0 0 ${w} ${h}`} style={accent ? { color: accent } : undefined} aria-hidden="true">
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.24" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0.0" />
-        </linearGradient>
-      </defs>
-      <path d={area} fill={`url(#${gradId})`} />
-      <polyline fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" points={pts} />
-      <circle cx={last.x} cy={last.y} r="2.5" fill="currentColor" />
-    </svg>
-  );
+function shortTsLabel(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 16);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function parseRsiAlert(raw: string): {
@@ -62,17 +40,49 @@ function parseRsiAlert(raw: string): {
 
 export function RsiComputeView({
   epoch,
+  timeWindow = "24h",
   onOpenWiki,
   onOpenMemory,
 }: {
   epoch: number;
+  timeWindow?: TimeWindow;
   onOpenWiki?: (path: string) => void;
   onOpenMemory?: () => void;
 }) {
   const toast = useToast();
   const [localEpoch, setLocalEpoch] = useState(0);
-  const { data: tel, loading: telLoading } = useApiResource<TelemetryPayload>("/api/flywheel/telemetry", 15000, epoch + localEpoch);
-  const { data: cluster, loading: clusterLoading } = useApiResource<ClusterSnapshot>("/api/flywheel/cluster", 15000, epoch + localEpoch);
+  const { data: tel, loading: telLoading } = useApiResource<TelemetryPayload>(
+    `/api/flywheel/telemetry?window=${timeWindow}&bucket=auto`,
+    15000,
+    epoch + localEpoch,
+  );
+  const { data: cluster, loading: clusterLoading, error: clusterError, stale: clusterStale } = useApiResource<ClusterSnapshot>(
+    "/api/flywheel/cluster",
+    15000,
+    epoch + localEpoch,
+  );
+  const poolProbeError = useMemo(() => {
+    const errs: string[] = [];
+    for (const p of cluster?.pools || []) {
+      if (!p || typeof p !== "object") continue;
+      const rec = p as Record<string, unknown>;
+      if (String(rec.mode || "").toLowerCase() === "disabled") continue;
+      const perr = typeof rec.probe_error === "string" ? rec.probe_error.trim() : "";
+      if (perr) errs.push(`${String(rec.provider_id || rec.kind || "pool")}: ${perr}`);
+    }
+    return errs.length > 0 ? `pool probe_error (${errs.join("; ")})` : "";
+  }, [cluster?.pools]);
+  const payloadStale = Boolean(
+    cluster?.stale ||
+      cluster?.source === "compute_hub_cached" ||
+      cluster?.source === "cached_snapshot" ||
+      cluster?.hub_error ||
+      poolProbeError,
+  );
+  const effectiveClusterStale = clusterStale || (Boolean(cluster) && payloadStale);
+  const effectiveClusterError =
+    clusterError ||
+    (payloadStale ? String(cluster?.hub_error || poolProbeError || "算力中心当前返回缓存快照（实时查询未成功）") : "");
   const { data: policyData } = useApiResource<{ policy: StrategyPolicy; engines: EngineScorecard[] }>(
     "/api/evolution/policy",
     15000,
@@ -94,6 +104,7 @@ export function RsiComputeView({
     epoch + localEpoch,
   );
   const [updatingPolicy, setUpdatingPolicy] = useState(false);
+  const [pendingNudge, setPendingNudge] = useState<number | null>(null);
   const [triggeringDirector, setTriggeringDirector] = useState(false);
 
   const policy = policyData?.policy;
@@ -111,7 +122,7 @@ export function RsiComputeView({
       setLocalEpoch((n) => n + 1);
       toast(res.started ? "已异步唤醒一轮 Pi 科研复盘（不阻塞 GPU Worker）" : `未启动：${res.reason || "已有回合运行中"}`);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "唤醒 Director 失败");
+      toast(err instanceof Error ? err.message : "唤醒 Director 失败", true);
     } finally {
       setTriggeringDirector(false);
     }
@@ -129,9 +140,10 @@ export function RsiComputeView({
       setLocalEpoch((n) => n + 1);
       toast(res.applied ? `已更新 gen:eval 配比并记录可回滚快照` : `大幅调整已送入 Horon 待审队列`);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "策略更新失败");
+      toast(err instanceof Error ? err.message : "策略更新失败", true);
     } finally {
       setUpdatingPolicy(false);
+      setPendingNudge(null);
     }
   };
 
@@ -140,41 +152,72 @@ export function RsiComputeView({
   const [layout, setLayout] = useState("compact");
 
   const snaps = [...(tel?.snapshots || [])].reverse();
+  const snapLabels = snaps.map((s) => shortTsLabel(s.window_end));
   const latest = snaps[snaps.length - 1];
   const trig = tel?.offline_triggers;
 
   const signals = [
     {
-      label: "GPU 有效计算占比",
-      val: latest ? `${(latest.gpu_useful_ratio * 100).toFixed(1)}%` : "—",
-      series: snaps.map((s) => s.gpu_useful_ratio * 100),
-      accent: "var(--success)",
-    },
-    {
-      label: "队列饥饿等待 (sec)",
-      val: latest ? `${latest.queue_starve_sec.toFixed(1)}s` : "—",
-      series: snaps.map((s) => s.queue_starve_sec),
-      accent: "var(--warning)",
+      label: "2h 滚动有效评测吞吐",
+      val: latest ? `${latest.valid_eval_count} 次` : "—",
+      series: snaps.map((s) => s.valid_eval_count),
+      accent: "var(--primary)",
+      invertDelta: false,
+      fmt: (v: number) => `${Math.round(v)} 次`,
     },
     {
       label: "单评价 Token 消耗比",
       val: latest ? `${latest.tokens_per_eval}` : "—",
       series: snaps.map((s) => s.tokens_per_eval),
       accent: "var(--primary)",
+      invertDelta: true,
+      fmt: (v: number) => v.toFixed(0),
     },
     {
       label: "飞轮存储占用 (GB)",
       val: latest ? `${latest.disk_used_gb.toFixed(3)} GB` : "—",
       series: snaps.map((s) => s.disk_used_gb),
       accent: "var(--success)",
+      invertDelta: true,
+      fmt: (v: number) => `${v.toFixed(3)} GB`,
+    },
+    {
+      label: "GPU 有效计算占比",
+      val: latest ? `${(latest.gpu_useful_ratio * 100).toFixed(1)}%` : "—",
+      series: snaps.map((s) => s.gpu_useful_ratio * 100),
+      accent: "var(--success)",
+      invertDelta: false,
+      fmt: (v: number) => `${v.toFixed(1)}%`,
+    },
+    {
+      label: "队列饥饿等待 (sec)",
+      val: latest ? `${latest.queue_starve_sec.toFixed(1)}s` : "—",
+      series: snaps.map((s) => s.queue_starve_sec),
+      accent: "var(--warning)",
+      invertDelta: true,
+      fmt: (v: number) => `${v.toFixed(1)}s`,
     },
     {
       label: "SQLite 写入 P99 (ms)",
       val: latest ? `${latest.db_write_p99_ms.toFixed(2)} ms` : "—",
       series: snaps.map((s) => s.db_write_p99_ms),
       accent: "var(--primary)",
+      invertDelta: true,
+      fmt: (v: number) => `${v.toFixed(2)} ms`,
     },
-  ];
+  ].map((sig) => {
+    const min = sig.series.length ? Math.min(...sig.series) : 0;
+    const max = sig.series.length ? Math.max(...sig.series) : 0;
+    const isFlat = sig.series.length >= 2 && Math.abs(max - min) < 1e-6;
+    return { ...sig, min, max, isFlat };
+  });
+
+  const activeSignals = signals.filter((s) => !s.isFlat);
+  const stableSignals = signals.filter((s) => s.isFlat);
+  const timeSpanLabel =
+    tel?.first_ts && tel?.last_ts
+      ? `${shortTsLabel(tel.first_ts)} → ${shortTsLabel(tel.last_ts)}（${tel.total_raw ?? snaps.length} 采样 / 窗口 ${timeWindow}）`
+      : `窗口 ${timeWindow}`;
 
   // Group flat Compute-Hub GPUs by node name, sorted by gpu_index (excluding 0-VRAM local CPU stubs when GPUs exist)
   const groupedNodes = useMemo(() => {
@@ -227,15 +270,56 @@ export function RsiComputeView({
         </div>
       </div>
 
-      {/* Original RSI Sparkline Grid */}
-      <section className="fw-spark-grid" aria-label="自主进化反馈指标">
-        {signals.map((sig) => (
+      {/* Windowed Interactive RSI Sparkline Grid + Flat-Signal Collapse Bar */}
+      <div className="fw-telemetry-header mono">
+        <span>遥测跨度：{timeSpanLabel}</span>
+        {stableSignals.length > 0 && (
+          <div className="fw-stable-pills">
+            {stableSignals.map((s) => (
+              <Tag key={s.label} color="green">
+                稳定 · {s.label}: {s.val}
+              </Tag>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <section
+        className={
+          "fw-spark-grid" +
+          ((activeSignals.length || signals.length) === 2 || (activeSignals.length || signals.length) === 4
+            ? " is-two-col"
+            : "")
+        }
+        aria-label="自主进化反馈指标"
+      >
+        {(activeSignals.length > 0 ? activeSignals : signals).map((sig) => (
           <Panel key={sig.label} className="fw-spark-card">
             <div className="fw-kpi-head">
               <span>{sig.label}</span>
+              {sig.series.length >= 2 && (
+                <span className="mono fw-spark-bounds">
+                  {sig.fmt(sig.min)} – {sig.fmt(sig.max)}
+                </span>
+              )}
             </div>
             <div className="fw-kpi-val mono">{sig.val}</div>
-            <MiniSparkline values={sig.series} accent={sig.accent} />
+            {sig.series.length >= 2 ? (
+              <Sparkline
+                data={sig.series}
+                labels={snapLabels}
+                label={sig.label}
+                variant="area"
+                height={42}
+                color={sig.accent}
+                showDelta
+                invertDelta={sig.invertDelta}
+                interactive
+                formatValue={sig.fmt}
+              />
+            ) : (
+              <div className="fw-spark-empty">采样累积中</div>
+            )}
           </Panel>
         ))}
       </section>
@@ -375,11 +459,11 @@ export function RsiComputeView({
         action={
           policy && (
             <div className="actions">
-              <Button variant="outline" size="sm" disabled={updatingPolicy} onClick={() => void nudgeGenRatio(-0.1)}>
+              <Button variant="outline" size="sm" disabled={updatingPolicy} onClick={() => setPendingNudge(-0.1)}>
                 <Sliders size={13} />
                 <span>偏重评价 (-10%)</span>
               </Button>
-              <Button variant="outline" size="sm" disabled={updatingPolicy} onClick={() => void nudgeGenRatio(0.1)}>
+              <Button variant="outline" size="sm" disabled={updatingPolicy} onClick={() => setPendingNudge(0.1)}>
                 <Sparkles size={13} />
                 <span>偏重生成 (+10%)</span>
               </Button>
@@ -425,36 +509,53 @@ export function RsiComputeView({
                   <th>类型</th>
                   <th>策略权重</th>
                   <th>活跃臂</th>
-                  <th>候选 / 强命中</th>
-                  <th>均值 / 最高 ipSAE</th>
+                  <th>唯一序列 / 预测数</th>
+                  <th>强命中率 (≥0.55)</th>
+                  <th>序列均分 / 最高</th>
                   <th>失败签名率</th>
                   <th>GPU·h</th>
                 </tr>
               </thead>
               <tbody>
-                {engines.map((eg) => (
-                  <tr key={eg.mode}>
-                    <td>
-                      <strong>{eg.display_name}</strong>
-                      <div className="mono" style={{ fontSize: 11, color: "var(--muted-foreground)" }}>{eg.mode}</div>
-                    </td>
-                    <td>
-                      <Tag color={eg.compute_stage === "gen" ? "blue" : "green"}>
-                        {eg.compute_stage === "gen" ? "GPU 生成" : "CPU 变异+裁判"}
-                      </Tag>
-                    </td>
-                    <td className="mono">
-                      <strong>{(policy?.engine_weights?.[eg.mode] ?? 1).toFixed(2)}×</strong>
-                    </td>
-                    <td className="mono">{eg.active_arms} / {eg.total_arms}</td>
-                    <td className="mono">{eg.candidates} / {eg.strong_hits}</td>
-                    <td className="mono">
-                      {eg.avg_ipsae != null ? eg.avg_ipsae.toFixed(3) : "—"} / {eg.max_ipsae != null ? eg.max_ipsae.toFixed(3) : "—"}
-                    </td>
-                    <td className="mono">{(eg.fail_sig_rate * 100).toFixed(0)}%</td>
-                    <td className="mono">{eg.gpu_hours.toFixed(2)}</td>
-                  </tr>
-                ))}
+                {engines.map((eg) => {
+                  const uniq = eg.unique_sequences ?? eg.candidates;
+                  const scored = eg.scored_sequences ?? uniq;
+                  const strong = eg.strong_sequences ?? eg.strong_hits;
+                  const ratePct =
+                    eg.strong_hit_rate != null
+                      ? Math.round(eg.strong_hit_rate * 100)
+                      : scored > 0
+                        ? Math.round((strong / scored) * 100)
+                        : 0;
+                  return (
+                    <tr key={eg.mode}>
+                      <td>
+                        <strong>{eg.display_name}</strong>
+                        <div className="mono" style={{ fontSize: 11, color: "var(--muted-foreground)" }}>{eg.mode}</div>
+                      </td>
+                      <td>
+                        <Tag color={eg.compute_stage === "gen" ? "blue" : "green"}>
+                          {eg.compute_stage === "gen" ? "GPU 生成" : "CPU 变异+裁判"}
+                        </Tag>
+                      </td>
+                      <td className="mono">
+                        <strong>{(policy?.engine_weights?.[eg.mode] ?? 1).toFixed(2)}×</strong>
+                      </td>
+                      <td className="mono">{eg.active_arms} / {eg.total_arms}</td>
+                      <td className="mono" title={`原始候选行 ${eg.candidates} · 预测行 ${eg.predictions}`}>
+                        {uniq} / {eg.predictions}
+                      </td>
+                      <td className="mono" title={`至少 1 个官方 seed ≥0.55 的唯一序列 / 已评分唯一序列（5s 强命中 ${eg.verified_floor_sequences ?? 0}）`}>
+                        {scored > 0 ? `${ratePct}% (${strong}/${scored})` : "—"}
+                      </td>
+                      <td className="mono">
+                        {eg.avg_ipsae != null ? eg.avg_ipsae.toFixed(3) : "—"} / {eg.max_ipsae != null ? eg.max_ipsae.toFixed(3) : "—"}
+                      </td>
+                      <td className="mono">{(eg.fail_sig_rate * 100).toFixed(0)}%</td>
+                      <td className="mono">{eg.gpu_hours.toFixed(2)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -644,7 +745,21 @@ export function RsiComputeView({
         />
       </div>
 
-      <Panel title="节点资源矩阵" subtitle="按物理节点分组展示实时显存占用、GPU 利用率与租约状态">
+      <Panel
+        title="节点资源矩阵"
+        subtitle="按物理节点分组展示实时显存占用、GPU 利用率与租约状态"
+        action={effectiveClusterError ? <Tag color="amber">{effectiveClusterStale ? "缓存快照 · 已过期" : "集群读取失败"}</Tag> : undefined}
+      >
+        {effectiveClusterError && (
+          <div className="connection-note" role="status" style={{ marginBottom: 12 }}>
+            <Tag color="amber">{effectiveClusterStale ? "缓存可能过期 (STALE)" : "集群读取异常"}</Tag>
+            <span>
+              {effectiveClusterStale
+                ? `算力集群刷新失败，当前展示为缓存快照（以下 GPU 状态可能已过期）：${effectiveClusterError}`
+                : `算力集群读取失败：${effectiveClusterError}`}
+            </span>
+          </div>
+        )}
         {clusterLoading && !cluster ? (
           <Empty loading>正在读取 Compute-Hub GPU 矩阵…</Empty>
         ) : !groupedNodes.length ? (
@@ -665,7 +780,7 @@ export function RsiComputeView({
                       {gpus.length} 卡 · {Math.round(usedGb)} / {Math.round(totalGb)} GB 已用
                     </small>
                   </div>
-                  <div className={layout === "compact" ? "gpu-compact-grid" : "gpu-grid"}>
+                  <div className={layout === "compact" ? "gpu-compact-grid" : "gpu-grid"} role="list">
                     {gpus.map((g, i) => {
                       const idx = g.gpu_index ?? i;
                       const tot = Number(g.total_vram_gb || 0);
@@ -676,9 +791,9 @@ export function RsiComputeView({
                       const leases = Number(g.active_leases || 0);
                       if (layout === "compact") {
                         return (
-                          <Button
+                          <div
                             key={g.gpu_uuid || idx}
-                            variant="ghost"
+                            role="listitem"
                             className={`gpu-tile fw-gpu-${stLower}${leases > 0 ? " project" : ""}`}
                           >
                             <div className="gpu-tile-top">
@@ -692,13 +807,13 @@ export function RsiComputeView({
                             <small className="mono">
                               {used.toFixed(0)}/{tot.toFixed(0)}G · {leases ? `${leases}租约` : g._status}
                             </small>
-                          </Button>
+                          </div>
                         );
                       }
                       return (
-                        <Button
+                        <div
                           key={g.gpu_uuid || idx}
-                          variant="ghost"
+                          role="listitem"
                           className={`gpu-card fw-gpu-${stLower}${leases > 0 ? " project" : ""}`}
                         >
                           <div>
@@ -717,7 +832,7 @@ export function RsiComputeView({
                           <small className="mono">
                             空闲 {free.toFixed(1)} GB · 租约 {leases}
                           </small>
-                        </Button>
+                        </div>
                       );
                     })}
                   </div>
@@ -727,6 +842,30 @@ export function RsiComputeView({
           </div>
         )}
       </Panel>
+
+      <ConfirmModal
+        open={pendingNudge !== null && Boolean(policy)}
+        title="确认调整 Gen:Eval 算力槽位配比"
+        busy={updatingPolicy}
+        confirmLabel="确认更新策略"
+        message={
+          policy && pendingNudge !== null ? (
+            <>
+              将生成槽位占比从{" "}
+              <strong className="mono">{Math.round(policy.gen_eval_slot_ratio * 100)}%</strong>{" "}
+              调整为{" "}
+              <strong className="mono">
+                {Math.round(Math.max(0.15, Math.min(0.8, policy.gen_eval_slot_ratio + pendingNudge)) * 100)}%
+              </strong>
+              ？此变更会自动写入 Horon Post-Commit 快照，随时可一键回滚。
+            </>
+          ) : null
+        }
+        onCancel={() => setPendingNudge(null)}
+        onConfirm={() => {
+          if (pendingNudge !== null) void nudgeGenRatio(pendingNudge);
+        }}
+      />
     </div>
   );
 }

@@ -8,6 +8,7 @@ import uuid
 
 from src.cli import build_status_summary
 from src.core import DEFAULT_TARGET_RULES, FlywheelStore
+from src.core.store import utc_now
 from src.memory import (
     MemoryStore,
     evaluate_tool_guard,
@@ -370,41 +371,74 @@ class ProteinToolRegistry:
         tid = str(args["target_id"]).strip().upper()
         status = str(args.get("status") or "ACTIVE").upper()
         prio = round(max(0.2, min(5.0, float(args.get("priority_ucb", 1.2)))), 4)
-        existing = self.store.query_all("SELECT * FROM arms WHERE arm_id=?", (arm_id,))
-        active_cnt = self.store.query_all("SELECT COUNT(*) AS n FROM arms WHERE status='ACTIVE'")[0]["n"]
+        with self.store.transaction() as db:
+            existing = db.execute("SELECT * FROM arms WHERE arm_id=?", (arm_id,)).fetchall()
+            active_cnt = int(db.execute("SELECT COUNT(*) AS n FROM arms WHERE status='ACTIVE'").fetchone()["n"])
 
-        if existing:
-            cur = existing[0]
-            if cur["status"] == "ACTIVE" and status != "ACTIVE" and active_cnt <= 1:
-                return {"ok": False, "error": "Cannot park/pause the last ACTIVE arm"}
-            updates: dict[str, Any] = {"status": status, "priority_ucb": prio}
-            if args.get("recipe"):
-                merged = json.loads(cur["recipe_json"] or "{}")
-                merged.update(args["recipe"])
-                updates["recipe_json"] = json.dumps(merged, ensure_ascii=False)
-            self.store.update_arm(arm_id, **updates)
-            return {"ok": True, "action": "updated", "arm_id": arm_id, **updates}
+            if existing:
+                cur = dict(existing[0])
+                if cur["status"] == "ACTIVE" and status != "ACTIVE" and active_cnt <= 1:
+                    return {"ok": False, "error": "Cannot park/pause the last ACTIVE arm"}
+                updates: dict[str, Any] = {"status": status, "priority_ucb": prio}
+                if args.get("recipe"):
+                    merged = json.loads(cur["recipe_json"] or "{}")
+                    merged.update(args["recipe"])
+                    updates["recipe_json"] = json.dumps(merged, ensure_ascii=False)
+                self.store.update_arm_locked(db, arm_id, **updates)
+                if status == "CONVERGED" and cur["status"] != "CONVERGED":
+                    self.store.record_rsi_event(
+                        layer="L2",
+                        target_id=str(cur.get("target_id") or tid),
+                        trigger_metric="mcp_arm_retired",
+                        before={"arm_id": arm_id, "status": cur["status"]},
+                        after={"arm_id": arm_id, "status": "CONVERGED", "source": "mcp_open_or_update_arm"},
+                        verification_status="PASSED",
+                        db=db,
+                    )
+                return {"ok": True, "action": "updated", "arm_id": arm_id, **updates}
 
-        if status == "ACTIVE" and active_cnt >= MAX_ACTIVE_ARMS:
-            return {"ok": False, "error": f"Active arm cap reached ({MAX_ACTIVE_ARMS})"}
-        mode = normalize_engine_mode(str(args.get("engine_mode") or "PARTIAL_DIFFUSION"))
-        if mode not in VALID_ENGINE_MODES:
-            return {"ok": False, "error": f"Unsupported engine_mode: {mode}"}
-        self.store.create_arm(
-            arm_id,
-            target_id=tid,
-            epitope_id=str(args.get("epitope_id") or "E1"),
-            engine_mode=mode,
-            recipe=dict(args.get("recipe") or {}),
-            status=status,
-            priority_ucb=prio,
-        )
+            if status == "ACTIVE" and active_cnt >= MAX_ACTIVE_ARMS:
+                return {"ok": False, "error": f"Active arm cap reached ({MAX_ACTIVE_ARMS})"}
+            mode = normalize_engine_mode(str(args.get("engine_mode") or "PARTIAL_DIFFUSION"))
+            if mode not in VALID_ENGINE_MODES:
+                return {"ok": False, "error": f"Unsupported engine_mode: {mode}"}
+            epitope_id = str(args.get("epitope_id") or "E1")
+            recipe = dict(args.get("recipe") or {})
+            db.execute(
+                """
+                INSERT INTO arms(arm_id, target_id, parent_arm_id, epitope_id, engine_mode, recipe_json, status, priority_ucb, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(arm_id) DO UPDATE SET
+                    recipe_json=excluded.recipe_json,
+                    status=excluded.status,
+                    updated_at=excluded.updated_at
+                """,
+                (arm_id, tid, None, epitope_id, mode, json.dumps(recipe), status, prio, utc_now()),
+            )
+            if status == "CONVERGED":
+                self.store.record_rsi_event(
+                    layer="L2",
+                    target_id=tid,
+                    trigger_metric="mcp_arm_retired",
+                    before={"arm_id": arm_id, "status": None},
+                    after={"arm_id": arm_id, "status": "CONVERGED", "source": "mcp_open_or_update_arm"},
+                    verification_status="PASSED",
+                    db=db,
+                )
         return {"ok": True, "action": "created", "arm_id": arm_id, "target_id": tid, "engine_mode": mode, "priority_ucb": prio}
 
     def _tool_submit_batch(self, args: dict[str, Any]) -> dict[str, Any]:
         tid = str(args["target_id"]).strip().upper()
         arm_id = str(args["arm_id"]).strip()
         kind = str(args["kind"]).strip().upper()
+        from src.worker.runner import _arm_allows_dispatch
+
+        arm_rows = self.store.query_all("SELECT * FROM arms WHERE arm_id=?", (arm_id,))
+        if arm_rows and not _arm_allows_dispatch(arm_rows[0], kind):
+            return {
+                "ok": False,
+                "error": f"Arm {arm_id} is halted/inactive ({arm_rows[0].get('status')}) and blocks {kind} enqueue",
+            }
         trows = self.store.query_all("SELECT calibrated_vram_gb FROM targets WHERE target_id=?", (tid,))
         default_vram = float(trows[0]["calibrated_vram_gb"]) if trows and trows[0]["calibrated_vram_gb"] else DEFAULT_TARGET_RULES.get(tid, ("VHH", 40, 150, None, 18.0))[4]
         vram = float(args.get("requested_vram_gb") or (5.5 if kind == "RFD4_PARTIAL_GEN" else default_vram))

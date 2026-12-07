@@ -130,17 +130,17 @@ class ComputeHubClient:
         provider_id: str | None = None,
         env_id: str | None = None,
         refresh: bool = False,
+        cache_only: bool = False,
     ) -> list[dict[str, Any]]:
-        res = self._req(
-            "GET",
-            "/v1/gpus",
-            params={
-                "min_vram_gb": min_vram_gb,
-                "provider_id": provider_id,
-                "env_id": env_id,
-                "refresh": refresh,
-            },
-        )
+        params: dict[str, Any] = {
+            "min_vram_gb": min_vram_gb,
+            "provider_id": provider_id,
+            "env_id": env_id,
+            "refresh": (False if cache_only else refresh),
+        }
+        if cache_only:
+            params["cache_only"] = True
+        res = self._req("GET", "/v1/gpus", params=params)
         return list((res or {}).get("gpus") or [])
 
     def list_envs(self) -> dict[str, Any]:
@@ -166,6 +166,7 @@ class ComputeHubClient:
         workdir_tar_b64: str | None = None,
         auto_cleanup_on_fetch: bool = True,
         meta: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "tenant": tenant,
@@ -179,6 +180,8 @@ class ComputeHubClient:
             "auto_cleanup_on_fetch": bool(auto_cleanup_on_fetch),
             "meta": meta or {},
         }
+        if idempotency_key is not None:
+            payload["idempotency_key"] = str(idempotency_key)
         return dict(self._req("POST", "/v1/jobs", body=payload, timeout=max(60.0, self.timeout)))
 
     def poll_job(self, job_id: str) -> dict[str, Any]:

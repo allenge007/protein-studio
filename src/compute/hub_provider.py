@@ -1,6 +1,8 @@
 """Thin ComputeProvider adapter delegating scheduling, leases, and autoscaling to compute-hub."""
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 from pathlib import Path
 import shlex
@@ -74,13 +76,16 @@ class ComputeHubProvider:
         *,
         hub_provider_id: str,
         node_name: str,
+        runtime_key: str | None = None,
+        provider_kind: str | None = None,
     ) -> set[str]:
         now_m = time.time()
+        eff_rt_key = str(runtime_key or node_name)
         degraded: set[str] = set()
         for h in envs_doc.get("health") or ():
             if str(h.get("provider_id") or "") != hub_provider_id:
                 continue
-            if str(h.get("runtime_key") or "") not in {node_name, hub_provider_id, ""}:
+            if str(h.get("runtime_key") or "") != eff_rt_key:
                 continue
             exp = h.get("expires_at")
             if exp is not None and float(exp) <= now_m:
@@ -93,11 +98,26 @@ class ComputeHubProvider:
             eid = str(spec.get("env_id") or "")
             if not eid or eid in degraded:
                 continue
-            pmap = (spec.get("providers") or {}).get(hub_provider_id)
-            if not isinstance(pmap, dict):
+            providers_map = spec.get("providers") or {}
+            pmap = providers_map.get(hub_provider_id)
+            if not (isinstance(pmap, dict) and pmap) and provider_kind:
+                pmap = providers_map.get(provider_kind)
+            if not (isinstance(pmap, dict) and pmap) and spec.get("python_bin"):
+                pmap = {
+                    "python_bin": spec["python_bin"],
+                    "validated_nodes": spec.get("validated_nodes") or [],
+                }
+            if provider_kind == "colab_jupyter":
+                if not (isinstance(pmap, dict) and pmap) and isinstance(spec.get("colab_bootstrap"), dict) and spec.get("colab_bootstrap"):
+                    pmap = spec["colab_bootstrap"]
+                if not (isinstance(pmap, dict) and pmap):
+                    continue
+                validated.update(self._env_aliases(eid))
+                continue
+            if not (isinstance(pmap, dict) and pmap):
                 continue
             vnodes = {str(n) for n in (pmap.get("validated_nodes") or ())}
-            if not vnodes or node_name in vnodes:
+            if not vnodes or node_name in vnodes or eff_rt_key in vnodes:
                 validated.update(self._env_aliases(eid))
         return validated
 
@@ -121,16 +141,28 @@ class ComputeHubProvider:
                 }
         return {"python_bin": "python3", "weights": "", "source": "", "source_commit": ""}
 
-    def probe_gpus(self) -> list[dict[str, Any]]:
+    def probe_gpus(self, *, persist: bool = True) -> list[dict[str, Any]]:
         try:
-            hub_gpus = self.client.list_gpus(refresh=self.refresh_on_probe)
+            kwargs: dict[str, Any] = {"refresh": (bool(self.refresh_on_probe) if persist else False)}
+            if not persist:
+                try:
+                    sig = inspect.signature(self.client.list_gpus)
+                    if "cache_only" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    ):
+                        kwargs["cache_only"] = True
+                except (ValueError, TypeError):
+                    pass
+            hub_gpus = self.client.list_gpus(**kwargs)
             pools_doc = self.client.list_pools()
             envs_doc = self.client.list_envs()
         except ComputeHubError:
-            self._last_nodes = []
+            if persist:
+                self._last_nodes = []
             return []
 
-        self._last_envs_doc = envs_doc
+        if persist:
+            self._last_envs_doc = envs_doc
         grouped_nodes: dict[tuple[str, str], dict[str, Any]] = {}
         out_gpus: list[dict[str, Any]] = []
 
@@ -140,7 +172,8 @@ class ComputeHubProvider:
                 continue  # Skip local CPU fallback from GPU scheduling matrix
             hub_pid = str(g.get("provider_id") or "")
             node = str(g.get("node") or hub_pid)
-            avail_gb = float(g.get("available_vram_gb", g.get("free_vram_gb", 0.0)) or 0.0)
+            raw_avail = g.get("available_vram_gb")
+            avail_gb = float(raw_avail if raw_avail is not None else (g.get("free_vram_gb") or 0.0))
             free_raw_gb = float(g.get("free_vram_gb") or avail_gb)
             disk_hold = bool(g.get("disk_hold"))
             active_leases = int(g.get("active_leases") or 0)
@@ -186,14 +219,29 @@ class ComputeHubProvider:
                 "max_cuda": g.get("max_cuda"),
             })
 
-            validated_envs = self._resolve_node_envs(envs_doc, hub_provider_id=hub_pid, node_name=node)
+            runtime_key = str(g.get("runtime_key") or node)
+            validated_envs = self._resolve_node_envs(
+                envs_doc,
+                hub_provider_id=hub_pid,
+                node_name=node,
+                runtime_key=runtime_key,
+                provider_kind=str(g.get("provider_kind") or ""),
+            )
+            pool_kind = str(g.get("pool_kind") or "")
             cost_tier = int(g.get("cost_tier") or 0)
             prio_offset = min(19, int(g.get("priority") or 10) // 5)
-            provider_priority = max(1, 100 - cost_tier * 20 - prio_offset)
+            min_vram_gb = float(g.get("min_vram_gb") or 0.0)
+            if pool_kind == "elastic":
+                # Live connected elastic runtime is already warm & billing CU: feed heavy compatible jobs first
+                provider_priority = 110
+                min_vram_gb = max(min_vram_gb, 16.0)
+            else:
+                provider_priority = max(1, 100 - cost_tier * 20 - prio_offset)
 
             out_gpus.append({
                 "provider_id": self.provider_id,
                 "hub_provider_id": hub_pid,
+                "pool_kind": pool_kind,
                 "node": node,
                 "host": node,
                 "gpu_index": int(g.get("gpu_index") or 0),
@@ -206,7 +254,7 @@ class ComputeHubProvider:
                 "existing_reservations": 0 if eligible else 1,
                 "recent_samples_ok": True,
                 "validated_envs": validated_envs,
-                "min_vram_gb": float(g.get("min_vram_gb") or 0.0),
+                "min_vram_gb": min_vram_gb,
                 "provider_priority": provider_priority,
             })
 
@@ -220,7 +268,15 @@ class ComputeHubProvider:
                 and not bool(pool.get("connected"))
             ):
                 ep_id = str(pool["provider_id"])
-                ep_envs = self._resolve_node_envs(envs_doc, hub_provider_id=ep_id, node_name=str(pool.get("runtime_name") or ep_id))
+                ep_envs = self._resolve_node_envs(
+                    envs_doc,
+                    hub_provider_id=ep_id,
+                    node_name=str(pool.get("runtime_name") or ep_id),
+                    runtime_key=ep_id,
+                    provider_kind=str(pool.get("kind") or ""),
+                )
+                if not ep_envs:
+                    continue
                 out_gpus.append({
                     "provider_id": self.provider_id,
                     "hub_provider_id": None,
@@ -236,12 +292,13 @@ class ComputeHubProvider:
                     "util_pct": 0.0,
                     "existing_reservations": 0,
                     "recent_samples_ok": True,
-                    "validated_envs": ep_envs or {"env_esmfold2_full", "protein.esmfold2.v1"},
+                    "validated_envs": ep_envs,
                     "min_vram_gb": float(pool.get("min_vram_gb") or 0.0),
                     "provider_priority": -10,
                 })
 
-        self._last_nodes = list(grouped_nodes.values())
+        if persist:
+            self._last_nodes = list(grouped_nodes.values())
         return out_gpus
 
     def cluster_state_nodes(self) -> list[dict[str, Any]]:
@@ -266,22 +323,131 @@ class ComputeHubProvider:
         )
         return f"python3 -c {shlex.quote(patch)} && \"${{COMPUTE_HUB_PYTHON:-python3}}\" generator_runner.py generator_spec.json"
 
+    @staticmethod
+    def deterministic_hub_job_id(tenant: str, project_id: str, idempotency_key: str) -> str:
+        clean_t = str(tenant or "default").strip().lower()
+        clean_p = str(project_id or "default").strip() or "default"
+        clean_k = str(idempotency_key).strip()
+        key_material = json.dumps([clean_t, clean_p, clean_k], separators=(",", ":"), ensure_ascii=False)
+        return f"chj-id-{hashlib.sha256(key_material.encode('utf-8')).hexdigest()[:16]}"
+
+    @staticmethod
+    def legacy_hub_job_id(tenant: str, project_id: str, idempotency_key: str) -> str:
+        clean_t = str(tenant or "default").strip().lower()
+        clean_p = str(project_id or "default").strip() or "default"
+        clean_k = str(idempotency_key).strip()
+        key_material = f"{clean_t}:{clean_p}:{clean_k}"
+        return f"chj-id-{hashlib.sha256(key_material.encode('utf-8')).hexdigest()[:16]}"
+
+    def _format_hub_dispatch_result(
+        self,
+        hub_job: dict[str, Any],
+        payload: dict[str, Any],
+        fallback_stage_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        out_p = dict(payload)
+        out_p.pop("pending_dispatch_key", None)
+        out_p.pop("_dispatch_key_fresh", None)
+        out_p["hub_job_id"] = hub_job["job_id"]
+        if hub_job.get("provider_id"):
+            out_p["hub_provider_id"] = hub_job["provider_id"]
+        actual_node, actual_gidx = self._hub_assigned_slot(hub_job)
+        if actual_node is not None:
+            out_p["hub_node"] = actual_node
+            out_p["hub_gpu_index"] = actual_gidx
+        hub_meta = hub_job.get("meta") if isinstance(hub_job.get("meta"), dict) else {}
+        saved_sm = hub_meta.get("flywheel_stage_meta")
+        if isinstance(saved_sm, dict):
+            out_p["stage_meta"] = saved_sm
+        elif isinstance(fallback_stage_meta, dict):
+            out_p["stage_meta"] = fallback_stage_meta
+
+        st = str(hub_job.get("status") or "QUEUED").upper()
+        if st in {"QUEUED", "DISPATCHING", "ENV_PREPARING", "SUBMITTING", "RUNNING", "SUCCEEDED"}:
+            mapped_status = "RUNNING"
+        else:
+            mapped_status = "FAILED"
+        return {
+            "status": mapped_status,
+            "host": actual_node,
+            "gpu_index": actual_gidx,
+            "pid": None,
+            "remote_workdir": hub_job.get("remote_workdir"),
+            "payload_json": json.dumps(out_p, ensure_ascii=False),
+            "error": hub_job.get("error_summary") if mapped_status == "FAILED" else None,
+        }
+
+    def recover_pending_dispatch(self, job: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            payload = json.loads(job.get("payload_json") or "{}")
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        ikey = str(payload.get("pending_dispatch_key") or "").strip()
+        if not ikey or not hasattr(self.client, "poll_job"):
+            return None
+        det_jid = self.deterministic_hub_job_id(self.tenant, self.project_id, ikey)
+        try:
+            hj = self.client.poll_job(det_jid)
+            return self._format_hub_dispatch_result(hj, payload, fallback_stage_meta=None)
+        except ComputeHubError as exc:
+            if exc.status_code != 404:
+                return {"status": "BLOCKED", "error": str(exc)[:300]}
+        except Exception as exc:
+            return {"status": "BLOCKED", "error": str(exc)[:300]}
+        legacy_jid = self.legacy_hub_job_id(self.tenant, self.project_id, ikey)
+        if legacy_jid == det_jid:
+            return None
+        try:
+            hj = self.client.poll_job(legacy_jid)
+        except ComputeHubError as exc:
+            if exc.status_code == 404:
+                return None
+            return {"status": "BLOCKED", "error": str(exc)[:300]}
+        except Exception as exc:
+            return {"status": "BLOCKED", "error": str(exc)[:300]}
+        clean_t = str(self.tenant or "default").strip().lower()
+        clean_p = str(self.project_id or "default").strip() or "default"
+        hj_t = str(hj.get("tenant") or "").strip().lower()
+        hj_p = str(hj.get("project_id") or "").strip()
+        hj_meta = hj.get("meta") if isinstance(hj.get("meta"), dict) else {}
+        hj_ikey = str(hj_meta.get("idempotency_key") or "").strip()
+        hj_fjid = str(hj_meta.get("flywheel_job_id") or "").strip()
+        if (
+            (hj_t and hj_t != clean_t)
+            or (hj_p and hj_p != clean_p)
+            or (hj_ikey and hj_ikey != ikey)
+            or (hj_fjid and hj_fjid != str(job.get("job_id") or ""))
+        ):
+            return None
+        return self._format_hub_dispatch_result(hj, payload, fallback_stage_meta=None)
+
     def dispatch_job(self, job: dict[str, Any], gpu: dict[str, Any]) -> dict[str, Any]:
         job_id = str(job["job_id"])
         payload = json.loads(job.get("payload_json") or "{}")
-        kind = str(payload.get("kind") or "")
-        raw_env = str(payload.get("environment") or _KIND_TO_HUB_ENV.get(kind, "protein.esmfold2.v1"))
-        hub_env_id = FLYWHEEL_TO_HUB_ENV.get(raw_env, raw_env)
-        hub_pid = None if gpu.get("elastic_queue") else gpu.get("hub_provider_id")
-        env_meta = self._env_meta_for(hub_env_id, str(hub_pid) if hub_pid else None)
-
-        scratch = self.project_root / "runs/_flywheel/scratch" / job_id
-        stage_dir = scratch / "stage"
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir)
-        stage_dir.mkdir(parents=True, exist_ok=True)
-
+        is_fresh_key = bool(payload.pop("_dispatch_key_fresh", False))
+        dispatch_ikey = str(payload.get("pending_dispatch_key") or "").strip() or None
+        if dispatch_ikey and not is_fresh_key:
+            recovered = self.recover_pending_dispatch(job)
+            if recovered is not None:
+                return recovered
+        submit_sent = False
+        stage_dir: Path | None = None
         try:
+            kind = str(payload.get("kind") or "")
+            raw_env = str(payload.get("environment") or _KIND_TO_HUB_ENV.get(kind, "protein.esmfold2.v1"))
+            hub_env_id = FLYWHEEL_TO_HUB_ENV.get(raw_env, raw_env)
+            is_elastic = bool(gpu.get("elastic_queue") or gpu.get("pool_kind") == "elastic")
+            hub_pid = None if is_elastic else gpu.get("hub_provider_id")
+            env_meta = self._env_meta_for(hub_env_id, str(hub_pid) if hub_pid else None)
+
+            scratch = self.project_root / "runs/_flywheel/scratch" / job_id
+            stage_dir = scratch / "stage"
+            if stage_dir.exists():
+                shutil.rmtree(stage_dir)
+            stage_dir.mkdir(parents=True, exist_ok=True)
+
             if kind == "RFD4_PARTIAL_GEN":
                 _, stage_meta = self._helper._stage_rfd4_partial(job_id, payload, stage_dir, env_meta_override=env_meta)
             elif kind == "RFD4_DENOVO_GEN":
@@ -292,57 +458,81 @@ class ComputeHubProvider:
                 _, stage_meta = self._helper._stage_esmfold2(job, payload, stage_dir, env_meta_override=env_meta)
                 if not stage_meta.get("pred_meta"):
                     shutil.rmtree(scratch, ignore_errors=True)
-                    return {"status": "FAILED", "error": "ALL_PREDICTIONS_CACHED_EMPTY_BATCH"}
+                    return {"status": "SUCCEEDED_CACHED", "error": None}
             else:
-                raise ValueError(f"Unsupported cluster job kind: {kind!r}")
+                shutil.rmtree(scratch, ignore_errors=True)
+                return {"status": "FAILED", "error": f"UNSUPPORTED_JOB_KIND:{kind}"}
 
             remote_cmd = self._remote_runner_command(kind)
+            req_vram = float(job["requested_vram_gb"])
+            submit_kw: dict[str, Any] = {}
+            if dispatch_ikey is not None:
+                submit_kw["idempotency_key"] = dispatch_ikey
+            submit_meta = {
+                "flywheel_job_id": job_id,
+                "arm_id": job.get("arm_id"),
+                "target_id": job.get("target_id"),
+                "kind": kind,
+                "flywheel_stage_meta": stage_meta,
+            }
+            submit_sent = True
             hub_job = self.client.submit_job(
                 tenant=self.tenant,
                 project_id=self.project_id,
                 command=remote_cmd,
                 env_id=hub_env_id,
-                requested_vram_gb=float(job["requested_vram_gb"]),
+                requested_vram_gb=req_vram,
                 preferred_provider=str(hub_pid) if hub_pid else None,
                 workdir_path=str(stage_dir),
                 auto_cleanup_on_fetch=True,
-                meta={
-                    "flywheel_job_id": job_id,
-                    "arm_id": job.get("arm_id"),
-                    "target_id": job.get("target_id"),
-                    "kind": kind,
-                },
+                meta=submit_meta,
+                **submit_kw,
             )
         except Exception as exc:
-            shutil.rmtree(stage_dir, ignore_errors=True)
+            if stage_dir is not None:
+                shutil.rmtree(stage_dir, ignore_errors=True)
             payload["cluster_error"] = str(exc)[:300]
+            status_code = exc.status_code if isinstance(exc, ComputeHubError) else None
+            definitive_reject = False
+            if is_fresh_key:
+                definitive_reject = (not submit_sent) or (
+                    status_code is not None
+                    and 400 <= int(status_code) < 500
+                    and int(status_code) not in {408, 429}
+                )
+            elif submit_sent and status_code is not None and int(status_code) == 400:
+                definitive_reject = True
+            if definitive_reject and submit_sent and dispatch_ikey and hasattr(self.client, "poll_job"):
+                rec = self.recover_pending_dispatch(job)
+                if rec is not None:
+                    if str(rec.get("status") or "").upper() in {"RUNNING", "FAILED"}:
+                        return rec
+                    definitive_reject = False
+            out_payload = dict(payload)
+            if definitive_reject:
+                out_payload.pop("pending_dispatch_key", None)
+                out_payload.pop("_dispatch_key_fresh", None)
             return {
                 "status": "BLOCKED",
                 "pid": None,
                 "remote_workdir": None,
-                "payload_json": json.dumps(payload, ensure_ascii=False),
+                "payload_json": json.dumps(out_payload, ensure_ascii=False),
+                "drop_dispatch_key": bool(definitive_reject),
                 "error": str(exc)[:300],
             }
         finally:
-            shutil.rmtree(stage_dir, ignore_errors=True)
+            if stage_dir is not None:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
-        payload["hub_job_id"] = hub_job["job_id"]
-        if hub_job.get("provider_id"):
-            payload["hub_provider_id"] = hub_job["provider_id"]
-        payload["stage_meta"] = stage_meta
+        return self._format_hub_dispatch_result(hub_job, payload, fallback_stage_meta=stage_meta)
 
-        st = str(hub_job.get("status") or "QUEUED").upper()
-        if st in {"QUEUED", "ENV_PREPARING", "RUNNING", "SUCCEEDED"}:
-            mapped_status = "RUNNING"
-        else:
-            mapped_status = "FAILED"
-        return {
-            "status": mapped_status,
-            "pid": None,
-            "remote_workdir": hub_job.get("remote_workdir"),
-            "payload_json": json.dumps(payload, ensure_ascii=False),
-            "error": hub_job.get("error_summary") if mapped_status == "FAILED" else None,
-        }
+    @staticmethod
+    def _hub_assigned_slot(hub_job: dict[str, Any]) -> tuple[str | None, int | None]:
+        node = hub_job.get("node")
+        raw_idx = hub_job.get("gpu_index")
+        if node is None or not str(node).strip() or raw_idx is None:
+            return None, None
+        return str(node), int(raw_idx)
 
     def inspect_job(self, job: dict[str, Any]) -> dict[str, Any]:
         payload = json.loads(job.get("payload_json") or "{}")
@@ -357,12 +547,13 @@ class ComputeHubProvider:
             return {"status": "RUNNING", "n_preds_done": int(job.get("n_preds_done") or 0), "error": str(exc)}
 
         st = str(hj.get("status") or "QUEUED").upper()
-        if st in {"QUEUED", "ENV_PREPARING", "RUNNING"}:
+        if st in {"QUEUED", "DISPATCHING", "ENV_PREPARING", "SUBMITTING", "RUNNING"}:
             mapped = "RUNNING"
         elif st == "SUCCEEDED":
             mapped = "SUCCEEDED"
         else:
             mapped = "FAILED"
+        actual_node, actual_gidx = self._hub_assigned_slot(hj)
 
         done_cnt = int(job.get("n_preds_done") or 0)
         try:
@@ -375,6 +566,8 @@ class ComputeHubProvider:
 
         return {
             "status": mapped,
+            "host": actual_node,
+            "gpu_index": actual_gidx,
             "n_preds_done": done_cnt,
             "error": hj.get("error_summary"),
         }
@@ -388,7 +581,7 @@ class ComputeHubProvider:
         scratch_dir = Path(scratch_dir)
         extract_dir = scratch_dir / "extracted"
         extract_dir.mkdir(parents=True, exist_ok=True)
-        self.client.fetch_artifacts(str(hub_jid), dest_dir=extract_dir, ack_cleanup=True)
+        self.client.fetch_artifacts(str(hub_jid), dest_dir=extract_dir, ack_cleanup=False)
 
         nested_tar = extract_dir / "outputs.tar.gz"
         outer_tar = scratch_dir / "outputs.tar.gz"
@@ -409,8 +602,10 @@ class ComputeHubProvider:
             return
         try:
             self.client.ack_cleanup(str(hub_jid))
-        except ComputeHubError:
-            pass
+        except ComputeHubError as exc:
+            if exc.status_code == 404:
+                return
+            raise
 
 
 def build_compute_hub_provider(

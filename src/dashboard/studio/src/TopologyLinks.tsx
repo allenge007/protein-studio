@@ -44,10 +44,11 @@ export function TopologyLinks({
     h: 1,
     edges: [],
   });
+  const svgRef = useRef<SVGSVGElement>(null);
   const lastSig = useRef("");
 
   useLayoutEffect(() => {
-    const root = canvas.current;
+    const root = canvas.current ?? (svgRef.current?.parentElement as HTMLDivElement | null);
     if (!root) return;
     let raf = 0;
 
@@ -81,7 +82,7 @@ export function TopologyLinks({
         const b = portCenter(toEl, "left");
         if (!a || !b) return;
         const span = Math.abs(b.x - a.x);
-        const dx = Math.max(28, span * 0.46);
+        const dx = Math.max(26, span * 0.5);
         next.push({
           id,
           label,
@@ -225,6 +226,7 @@ export function TopologyLinks({
 
   return (
     <svg
+      ref={svgRef}
       className="topology-links"
       width={graph.w}
       height={graph.h}
@@ -236,12 +238,6 @@ export function TopologyLinks({
           <title>{e.label}</title>
           {e.tone === "active" && <path className="topo-edge-track" d={e.d} />}
           <path className="topo-edge-line" d={e.d} />
-          {e.tone !== "guide" && (
-            <>
-              <circle className="topo-edge-dot" cx={e.x1} cy={e.y1} r="2.6" />
-              <circle className="topo-edge-dot" cx={e.x2} cy={e.y2} r="2.6" />
-            </>
-          )}
         </g>
       ))}
     </svg>
