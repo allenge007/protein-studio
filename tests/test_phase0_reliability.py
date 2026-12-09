@@ -383,3 +383,48 @@ def test_dry_run_has_zero_side_effects_and_gc_protects_active_handoff(tmp_path: 
     enforce_disk_quota(tmp_path, store, soft_gb=0.0, hard_gb=20.0)
     assert handoff_dir.is_dir() and (handoff_dir / "bb.pdb").is_file()
     assert not stale_dir.exists()
+
+
+def test_hub_waiting_jobs_counted_as_queued_not_running_in_stage_summary(tmp_path: Path):
+    """Regression: Flywheel RUNNING rows whose Compute-Hub sub-state is QUEUED/ENV_PREPARING must not inflate running."""
+    from src.dashboard.read_models import build_active_jobs_by_stage
+
+    store = FlywheelStore(tmp_path / "flywheel.sqlite")
+    _seed_target(store, "TL1A", molecule_type="MINIBINDER")
+    store.create_arm("TL1A-a1", target_id="TL1A", epitope_id="E1", engine_mode="PARTIAL_DIFFUSION", recipe={})
+
+    store.enqueue_job(
+        "job-real-run",
+        arm_id="TL1A-a1",
+        target_id="TL1A",
+        requested_vram_gb=17.5,
+        n_preds_planned=10,
+        payload={"kind": "ESMFOLD2_SCORE", "hub_status": "RUNNING"},
+    )
+    store.enqueue_job(
+        "job-hub-prep",
+        arm_id="TL1A-a1",
+        target_id="TL1A",
+        requested_vram_gb=17.5,
+        n_preds_planned=10,
+        payload={"kind": "ESMFOLD2_SCORE", "hub_status": "ENV_PREPARING"},
+    )
+    store.enqueue_job(
+        "job-hub-queued",
+        arm_id="TL1A-a1",
+        target_id="TL1A",
+        requested_vram_gb=17.5,
+        n_preds_planned=10,
+        payload={"kind": "STABILITY_5SEED", "hub_status": "QUEUED"},
+    )
+    store.update_job("job-real-run", status="RUNNING", host="rtai-node-94", gpu_index=2)
+    store.update_job("job-hub-prep", status="RUNNING", host="colab-a100", gpu_index=0)
+    store.update_job("job-hub-queued", status="RUNNING", host=None, gpu_index=None)
+
+    summary = build_active_jobs_by_stage(store)
+    assert summary["total"]["running"] == 1
+    assert summary["total"]["queued"] == 2
+    assert summary["total"]["hub_waiting"] == 2
+    assert summary["by_target"]["TL1A"]["running"] == 1
+    assert summary["by_target"]["TL1A"]["queued"] == 2
+

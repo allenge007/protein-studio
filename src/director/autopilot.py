@@ -92,7 +92,7 @@ def probe_free_eligible_gpus(project_root: Path, *, min_vram_gb: float = 17.0) -
 
 
 def probe_ready_envs(project_root: Path) -> list[str]:
-    """Return sorted list of compute-hub env_ids that currently have >=1 READY node."""
+    """Return sorted list of compute-hub env_ids that currently have >=1 READY or validated non-DEGRADED node."""
     try:
         cfg = load_local_settings(project_root)
         client = ComputeHubClient(
@@ -101,11 +101,39 @@ def probe_ready_envs(project_root: Path) -> list[str]:
             timeout=5.0,
         )
         envs = client.list_envs()
-        ready = {
-            str(h.get("env_id"))
-            for h in (envs.get("health") or [])
-            if isinstance(h, dict) and str(h.get("status") or "").upper() == "READY" and h.get("env_id")
-        }
+        now_m = time.time()
+        ready: set[str] = set()
+        degraded_nodes: dict[str, set[str]] = {}
+        for h in (envs.get("health") or []):
+            if not isinstance(h, dict) or not h.get("env_id"):
+                continue
+            eid = str(h["env_id"])
+            exp = h.get("expires_at")
+            if exp is not None and float(exp) <= now_m:
+                continue
+            st = str(h.get("status") or "").upper()
+            rk = str(h.get("runtime_key") or "")
+            if st == "READY":
+                ready.add(eid)
+            elif st == "DEGRADED" and rk:
+                degraded_nodes.setdefault(eid, set()).add(rk)
+        for spec in (envs.get("environments") or []):
+            if not isinstance(spec, dict) or not spec.get("env_id"):
+                continue
+            eid = str(spec["env_id"])
+            if eid in ready:
+                continue
+            providers_map = spec.get("providers") or {}
+            if not isinstance(providers_map, dict):
+                continue
+            deg = degraded_nodes.get(eid) or set()
+            for pmap in providers_map.values():
+                if not isinstance(pmap, dict):
+                    continue
+                vnodes = [str(n) for n in (pmap.get("validated_nodes") or []) if str(n)]
+                if any(n not in deg for n in vnodes):
+                    ready.add(eid)
+                    break
         return sorted(ready)
     except Exception:
         return []
@@ -191,8 +219,17 @@ def compute_director_rsi_feedback(
         active = [a for a in arms if a["status"] == "ACTIVE"]
         conv = [a for a in arms if a["status"] == "CONVERGED"]
         short_conv = [a for a in conv if int(a["round_idx"] or 0) <= 2]
-        best_floor = max((float(a["best_floor_score"]) for a in arms if a["best_floor_score"] is not None), default=0.0)
-        best_single = max((float(a["best_single_score"]) for a in arms if a["best_single_score"] is not None), default=0.0)
+        grid = store.map_elites_grid(tid, limit_clusters=200)
+        verified_grid = [e for e in grid if e.get("is_verified_floor")]
+        n_5seed_clusters = len(verified_grid)
+        arm_best_floor = max((float(a["best_floor_score"]) for a in arms if a["best_floor_score"] is not None), default=0.0)
+        best_floor = float(verified_grid[0]["ipsae_worst"]) if verified_grid else arm_best_floor
+        best_single = max(
+            [
+                max((float(a["best_single_score"]) for a in arms if a["best_single_score"] is not None), default=0.0),
+                *(float(e["ipsae_best"]) for e in grid if e.get("ipsae_best") is not None),
+            ]
+        )
         deficit = round(best_floor - ctrl, 4)
         single_gap = round(max(0.0, best_single - best_floor), 4)
 
@@ -252,6 +289,7 @@ def compute_director_rsi_feedback(
             "active_arms": len(active),
             "converged_arms": len(conv),
             "short_lived_arms": len(short_conv),
+            "n_5seed_clusters": n_5seed_clusters,
             "recommended_max_rounds": rec_rounds,
         })
 
@@ -533,6 +571,7 @@ def build_delta_brief(
         avg_sec = float(ts.get("avg_inference_sec", 0.0))
         pred_cnt = int(ts.get("pred_count", 0))
         short_cnt = int(ts.get("short_lived_arms", 0))
+        n_5s_clusters = int(ts.get("n_5seed_clusters", 0))
         rec_r = int(rec_rounds_map.get(tid, policy.get("default_arm_max_rounds", 4)))
 
         elites = store.map_elites_grid(tid, limit_clusters=2)
@@ -551,7 +590,7 @@ def build_delta_brief(
         single_gap = max(0.0, best_single - best_floor)
         urgency = (deficit - 0.15 * single_gap) if len(active) == 0 else (deficit + 0.30)
         line = (
-            f"- {tid} ({t['molecule_type']}, {pred_cnt}评, 均{avg_sec:.0f}s/评, 建议max_rounds={rec_r}): "
+            f"- {tid} ({t['molecule_type']}, {pred_cnt}评, 均{avg_sec:.0f}s/评, 5s簇={n_5s_clusters}, 建议max_rounds={rec_r}): "
             f"ctrl={ctrl:.4f}, floor={best_floor:.4f} (Δ={deficit:+.4f}), single={best_single:.4f} (gap=+{single_gap:.4f}) | "
             f"active=[{act_str}] | conv={len(conv)}(短命={short_cnt}) | top2=[{elite_str}] | sigs=[{sigs}]"
         )
@@ -582,7 +621,19 @@ def build_delta_brief(
 
     m = gate.get("metrics") or {}
     ready_envs = probe_ready_envs(project_root)
+    ready_set = set(ready_envs)
     ready_line = ", ".join(ready_envs) if ready_envs else "protein.rfd4.v1, protein.mpnn.v1, protein.esmfold2.v1"
+    exec_modes: list[str] = [
+        "`BREADTH_DE_NOVO`",
+        "`PARTIAL_DIFFUSION`",
+        "`LOCAL_CDR_EVOLVE`",
+        "`POINT_POLISH`",
+    ]
+    if "protein.bindcraft2.v1" in ready_set or "env_bindcraft2" in ready_set:
+        exec_modes.append("`BINDCRAFT2_DESIGN`")
+    if "protein.ppiflow.v1" in ready_set or "env_ppiflow" in ready_set:
+        exec_modes.append("`PPIFLOW_GEN`")
+    exec_modes_line = "、".join(exec_modes)
     free_gpus_cnt = int(m.get("free_eligible_gpus", 0))
     idle_targets_list = list(m.get("idle_targets") or [])
     idle_cnt = len(idle_targets_list)
@@ -592,7 +643,7 @@ def build_delta_brief(
         [
             "你是 Protein Studio 的自主科研主脑（Research Director）。长期目标：在锁定官方评测协议（ESMFold2 fp32 + full_msa + asym ipSAE_min）下最大化 7 靶点 Worst-Floor 得分与结构多样性，并通过 RSI 持续优化自身推理与探索效率。",
             f"触发原因: {gate.get('trigger_reason')} | 空闲可用 GPU: {free_gpus_cnt} | 空置靶点({idle_cnt}): {', '.join(idle_targets_list) or '无'} | 新增评价: {m.get('new_evals_since_watermark', 0)} | gen:eval={policy['gen_eval_slot_ratio']:.2f} | 分片目标={shard_min:.0f}m/片",
-            f"集群 READY 环境: {ready_line}（端到端可执行：`BREADTH_DE_NOVO`、`PARTIAL_DIFFUSION`、`LOCAL_CDR_EVOLVE`、`POINT_POLISH`；已启用运行时自适应多卡评测分片）",
+            f"集群 READY 环境: {ready_line}（端到端可执行：{exec_modes_line}；已启用自适应多卡分片、5-seed 精英父本轮转、EGFR/超长靶点表位自动裁剪与结构引导 PointPolish）",
             f"引擎实证成绩单: {eng_line}",
             "",
             "## 七靶点预聚合态势（已内联 Top-2 簇精英与 CIF/PAE 可用性，按紧迫度排序）",
@@ -606,7 +657,7 @@ def build_delta_brief(
             "",
             "## 本轮高效收敛契约（以 RSI 自省替代僵化限流）",
             "1. **省去重复只读探测**：上方已内联 7 靶点实测分数、Top-2 精英 `candidate_id`、CIF/PAE 状态与引擎成绩单。仅在确实需要查阅某篇 Wiki 历史细节或 Horon 记忆时再调用 `wiki_query`/`memory_recall`，尽量将本轮工具往返控制在 **1–3 次**（优先单次批量执行 MCP 动作），显著压低无谓上下文 Token。",
-            "2. **一次性补齐高边际 ROI 空置靶点 & 杜绝短命臂**：当存在空闲 GPU 与空置靶点时，优先覆盖所有有真实提升空间的空置靶点（特别是低于 `ctrl` 或单种子-floor 差额大的靶点），并按上表 `建议max_rounds`（通常 `3–5` 轮）配置持久臂；对已连续零增益饱和的 `(target, engine)` 严禁重复微调，必须切换引擎/框架/表位或跳过。",
+            "2. **一次性补齐高边际 ROI 空置靶点 & 多引擎破局**：当存在空闲 GPU 与空置靶点时，优先覆盖所有有真实提升空间的空置靶点（特别是低于 `ctrl`、单种子-floor 差额大或 `5s簇` 稀缺的靶点），并按上表 `建议max_rounds`（通常 `3–5` 轮）配置持久臂；对已连续零增益饱和的 `(target, engine)` 严禁重复微调，应积极启用异构引擎（如已 READY 的 `BINDCRAFT2_DESIGN`、`PPIFLOW_GEN`）或切换表位/框架破局。",
             "3. **原生 Post-Commit + Rollback**：有新实证结论才增量写入 Obsidian Vault（`wiki_write`，最多 1–2 篇，带数值证据与 `[[wikilinks]]`）及精炼 Horon 概念（`memory_upsert`，含 `evidence.display_title` 与 `kb_path`）；可通过 `evolution_review` 结单议程或温和微调 `strategy_policy`（含 `target_shard_minutes`/`default_arm_max_rounds`）。",
             "4. **允许零冗余退出**：若经核对所有高 ROI 靶点均在高效推进、无需新臂或战略转向，请直接 1 步结束并输出 `actions: []`，切勿为了填满格式制造垃圾臂或水文。",
             "5. **绝对红线**：严禁修改锁定裁判文件（`esmfold2_runner.py`、`metrics.py`、`submit_gate.py`）。",

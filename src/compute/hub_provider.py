@@ -25,6 +25,8 @@ HUB_TO_FLYWHEEL_ENV: dict[str, str] = {v: k for k, v in FLYWHEEL_TO_HUB_ENV.item
 _KIND_TO_HUB_ENV: dict[str, str] = {
     "RFD4_PARTIAL_GEN": "protein.rfd4.v1",
     "RFD4_DENOVO_GEN": "protein.rfd4.v1",
+    "BINDCRAFT2_GEN": "protein.bindcraft2.v1",
+    "PPIFLOW_GEN": "protein.ppiflow.v1",
     "PROTEINMPNN_DESIGN": "protein.mpnn.v1",
     "ESMFOLD2_SCORE": "protein.esmfold2.v1",
     "STABILITY_5SEED": "protein.esmfold2.v1",
@@ -56,9 +58,9 @@ class ComputeHubProvider:
         self.refresh_on_probe = bool(refresh_on_probe)
         self.client = client or ComputeHubClient(url, token=token, token_file=token_file)
         # Used strictly for pure-Python scientific input staging & output metric extraction (zero SSH).
-        from src.worker.engines import ClusterComputeBackend
+        from src.worker.settlement import ScienceJobCodec
 
-        self._helper = ClusterComputeBackend(self.project_root, self.store)
+        self._helper = ScienceJobCodec(self.project_root, self.store)
         self._last_nodes: list[dict[str, Any]] = []
         self._last_envs_doc: dict[str, Any] = {}
 
@@ -363,12 +365,14 @@ class ComputeHubProvider:
             out_p["stage_meta"] = fallback_stage_meta
 
         st = str(hub_job.get("status") or "QUEUED").upper()
+        out_p["hub_status"] = st
         if st in {"QUEUED", "DISPATCHING", "ENV_PREPARING", "SUBMITTING", "RUNNING", "SUCCEEDED"}:
             mapped_status = "RUNNING"
         else:
             mapped_status = "FAILED"
         return {
             "status": mapped_status,
+            "hub_status": st,
             "host": actual_node,
             "gpu_index": actual_gidx,
             "pid": None,
@@ -452,6 +456,10 @@ class ComputeHubProvider:
                 _, stage_meta = self._helper._stage_rfd4_partial(job_id, payload, stage_dir, env_meta_override=env_meta)
             elif kind == "RFD4_DENOVO_GEN":
                 _, stage_meta = self._helper._stage_rfd4_denovo(job, payload, stage_dir, env_meta_override=env_meta)
+            elif kind == "BINDCRAFT2_GEN":
+                _, stage_meta = self._helper._stage_bindcraft2(job, payload, stage_dir, env_meta_override=env_meta)
+            elif kind == "PPIFLOW_GEN":
+                _, stage_meta = self._helper._stage_ppiflow(job, payload, stage_dir, env_meta_override=env_meta)
             elif kind == "PROTEINMPNN_DESIGN":
                 _, stage_meta = self._helper._stage_proteinmpnn(job_id, payload, stage_dir, env_meta_override=env_meta)
             elif kind in {"ESMFOLD2_SCORE", "STABILITY_5SEED"}:
@@ -566,6 +574,7 @@ class ComputeHubProvider:
 
         return {
             "status": mapped,
+            "hub_status": st,
             "host": actual_node,
             "gpu_index": actual_gidx,
             "n_preds_done": done_cnt,

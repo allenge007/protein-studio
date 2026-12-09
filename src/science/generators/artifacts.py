@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import pickle
 import re
 import tarfile
 import uuid
@@ -384,58 +383,16 @@ def import_backbones(run, task_directory, collected, epitope_id, branch_id, stra
         residue_order = [(chain.name, residue) for chain in model for residue in chain if residue.het_flag == "A" and any(a.name == "CA" for a in residue)]
         target_mapping = {}
         codesigned_sequence = None
-        if execution["adapter"] == "rfantibody":
-            trb = None
-            binder_chain = "H"
-            generated = set()
-            for line in pdb.read_text().splitlines():
-                match = re.search(r"PDBinfo-LABEL:\s*(\d+)\s+(H[123])\b", line)
-                if match:
-                    chain, residue = residue_order[int(match[1]) - 1]
-                    if chain != binder_chain:
-                        raise ValueError("HLT CDR label points outside the heavy chain")
-                    generated.add((chain, residue.seqid.num, residue.seqid.icode))
-            if not generated:
-                raise ValueError("RFantibody output has no explicit HLT CDR labels")
-            source_target = gemmi.read_structure(str(run / execution["spec"]["target_pdb"]))
-            original_target = [(c.name, r) for c in source_target[0] for r in c if r.het_flag == "A" and any(a.name == "CA" for a in r)]
-            output_target = [(c, r) for c, r in residue_order if c == "T"]
-            if len(original_target) != len(output_target):
-                raise ValueError("RFantibody target length changed; explicit crop mapping is required")
-            for (source_chain, source_residue), (out_chain, out_residue) in zip(original_target, output_target):
-                if source_residue.name != out_residue.name:
-                    raise ValueError("RFantibody target sequence/order differs from its recorded input")
-                target_mapping[(out_chain, out_residue.seqid.num)] = (source_chain, source_residue.seqid.num)
-        elif execution["adapter"] == "rfdiffusion":
-            # This TRB was produced by our recorded upstream process, never accepted from arbitrary uploads.
-            if pdb.with_suffix(".trb") not in extracted:
-                raise ValueError("Current generator archive is missing its backbone TRB")
-            with pdb.with_suffix(".trb").open("rb") as stream:
-                trb = pickle.load(stream)
-            # Current upstream preserves source chain IDs in PDB while TRB's contig
-            # labels can differ. idx0 tracks the actual tensor/PDB residue order.
-            for index, ref in zip(trb["complex_con_hal_idx0"], trb["complex_con_ref_pdb_idx"], strict=True):
-                chain, residue = residue_order[int(index)]
-                target_mapping[(chain, residue.seqid.num)] = (str(ref[0]), int(ref[1]))
-            fixed = set(target_mapping)
-            generated = {(chain, residue.seqid.num, residue.seqid.icode) for chain, residue in residue_order
-                         if (chain, residue.seqid.num) not in fixed}
-            chains = {item[0] for item in generated}
-            if len(chains) != 1:
-                raise ValueError("Minibinder generation must produce exactly one designed chain")
-            binder_chain = chains.pop()
-        elif execution["adapter"] in {"rfd4_proteina", "rfd4_proteina_partial"}:
-            trb = None
+        trb = None
+        if execution["adapter"] in {"rfd4_proteina", "rfd4_proteina_partial"}:
             target_mapping, generated, binder_chain, codesigned_sequence = _import_rfd4_backbone(
                 pdb, execution, model, residue_order
             )
         elif execution["adapter"] in {"ppiflow", "ppiflow_partial"}:
-            trb = None
             target_mapping, generated, binder_chain, codesigned_sequence = _import_ppiflow_backbone(
                 pdb, execution, model, residue_order
             )
         elif execution["adapter"] == "bindcraft2":
-            trb = None
             target_mapping, generated, binder_chain, codesigned_sequence = _import_bindcraft2_backbone(
                 pdb, execution, model, residue_order, manifest
             )
@@ -479,7 +436,7 @@ def import_backbones(run, task_directory, collected, epitope_id, branch_id, stra
         if fw_spec:
             backbone["framework_name"] = Path(fw_spec).name
         contract = (execution.get("spec") or {}).get("binder_length_contract")
-        if execution["adapter"] in {"rfdiffusion", "rfd4_proteina", "rfd4_proteina_partial", "ppiflow", "ppiflow_partial", "bindcraft2"} and isinstance(contract, dict) and contract.get("declared") is not None:
+        if execution["adapter"] in {"rfd4_proteina", "rfd4_proteina_partial", "ppiflow", "ppiflow_partial", "bindcraft2"} and isinstance(contract, dict) and contract.get("declared") is not None:
             realised = sum(1 for chain, _ in residue_order if chain == binder_chain)
             backbone.update(binder_length_contract=contract, realised_binder_length=realised,
                             binder_length_status=length_status(contract.get("declared"),

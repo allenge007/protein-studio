@@ -248,7 +248,12 @@ export function RsiComputeView({
     return hasRealGpu ? rawAll.filter((g) => Number(g.total_vram_gb || 0) > 0) : rawAll;
   }, [cluster]);
   const freeOrPartial = allGpus.filter((g) => !g.disk_hold && (g.status === "FREE" || g.status === "PARTIAL")).length;
-  const leased = allGpus.filter((g) => Number(g.active_leases || 0) > 0).length;
+  const leased = allGpus.filter((g) => {
+    const unc = Number(g.uncertain_leases || 0);
+    const run = g.running_leases != null ? Number(g.running_leases) : Math.max(0, Number(g.active_leases || 0) - unc);
+    return run > 0;
+  }).length;
+  const uncertainCards = allGpus.filter((g) => Number(g.uncertain_leases || 0) > 0).length;
 
   return (
     <div className="fw-page">
@@ -720,7 +725,11 @@ export function RsiComputeView({
         <Stat label="已观测节点" value={groupedNodes.length} />
         <Stat label="GPU 总卡数" value={allGpus.length} />
         <Stat label="可用 (FREE / PARTIAL)" value={freeOrPartial} note="可直接派发 ESMFold2 / RFD4 作业" />
-        <Stat label="活跃租约卡" value={leased} note={`算力池 ${(cluster?.pools || []).length} 个`} />
+        <Stat
+          label="活跃租约卡"
+          value={leased}
+          note={uncertainCards > 0 ? `算力池 ${(cluster?.pools || []).length} 个 · 含 ${uncertainCards} 卡异常租约` : `算力池 ${(cluster?.pools || []).length} 个`}
+        />
       </div>
 
       <div className="filter-row">
@@ -788,13 +797,26 @@ export function RsiComputeView({
                       const used = Math.max(0, tot - free);
                       const pct = tot > 0 ? Math.round((used / tot) * 100) : 0;
                       const stLower = g._status.toLowerCase();
-                      const leases = Number(g.active_leases || 0);
+                      const uncertainLeases = Number(g.uncertain_leases || 0);
+                      const runningLeases =
+                        g.running_leases != null
+                          ? Number(g.running_leases)
+                          : Math.max(0, Number(g.active_leases || 0) - uncertainLeases);
+                      const tileCls = runningLeases > 0 ? " project" : uncertainLeases > 0 ? " uncertain" : "";
+                      const leaseSummary =
+                        runningLeases > 0 && uncertainLeases > 0
+                          ? `${runningLeases}活跃/${uncertainLeases}异常`
+                          : runningLeases > 0
+                            ? `${runningLeases}租约`
+                            : uncertainLeases > 0
+                              ? `${uncertainLeases}异常租约`
+                              : g._status;
                       if (layout === "compact") {
                         return (
                           <div
                             key={g.gpu_uuid || idx}
                             role="listitem"
-                            className={`gpu-tile fw-gpu-${stLower}${leases > 0 ? " project" : ""}`}
+                            className={`gpu-tile fw-gpu-${stLower}${tileCls}`}
                           >
                             <div className="gpu-tile-top">
                               <span>G{idx}</span>
@@ -805,7 +827,7 @@ export function RsiComputeView({
                               <i style={{ width: `${Math.min(100, pct)}%` }} />
                             </div>
                             <small className="mono">
-                              {used.toFixed(0)}/{tot.toFixed(0)}G · {leases ? `${leases}租约` : g._status}
+                              {used.toFixed(0)}/{tot.toFixed(0)}G · {leaseSummary}
                             </small>
                           </div>
                         );
@@ -814,7 +836,7 @@ export function RsiComputeView({
                         <div
                           key={g.gpu_uuid || idx}
                           role="listitem"
-                          className={`gpu-card fw-gpu-${stLower}${leases > 0 ? " project" : ""}`}
+                          className={`gpu-card fw-gpu-${stLower}${tileCls}`}
                         >
                           <div>
                             <Cpu size={18} />
@@ -822,6 +844,9 @@ export function RsiComputeView({
                             <Tag color={g._status === "FREE" ? "green" : g._status === "PARTIAL" ? "blue" : "amber"}>
                               {g._status}
                             </Tag>
+                            {uncertainLeases > 0 && (
+                              <Tag color="amber">UNCERTAIN ×{uncertainLeases}</Tag>
+                            )}
                             <b>
                               {g.util_pct ?? "—"}
                               <small>%</small>
@@ -830,7 +855,8 @@ export function RsiComputeView({
                           <p>{g._name}</p>
                           <Meter label="显存 GB" value={Math.round(used)} max={Math.max(1, Math.round(tot))} />
                           <small className="mono">
-                            空闲 {free.toFixed(1)} GB · 租约 {leases}
+                            空闲 {free.toFixed(1)} GB · 活跃租约 {runningLeases}
+                            {uncertainLeases > 0 ? ` · 异常租约 ${uncertainLeases}` : ""}
                           </small>
                         </div>
                       );

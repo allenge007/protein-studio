@@ -103,23 +103,7 @@ def main(spec_path):
         commands.append(args)
         subprocess.run(args, cwd=cwd, env=environment, check=True)
     run_cwd = source
-    if backend in {"rfantibody", "rfdiffusion"}:
-        prefix = output / "backbone"
-        common = [f"inference.output_prefix={prefix}", f"inference.num_designs={spec['count']}",
-                  f"inference.design_startnum={spec['seed']}", "inference.deterministic=True",
-                  "inference.write_trajectory=False", f"inference.ckpt_override_path={spec['weights']}"]
-        target = str((working / spec["target_pdb"]).resolve())
-        hotspots = "ppi.hotspot_res=[" + ",".join(spec["hotspots"]) + "]"
-        if backend == "rfantibody":
-            command = [sys.executable, str(source / "scripts/rfdiffusion_inference.py"), "--config-name", "antibody", *common,
-                       f"antibody.target_pdb={target}", f"antibody.framework_pdb={(working / spec['framework_pdb']).resolve()}",
-                       "antibody.design_loops=[" + ",".join(spec["design_loops"]) + "]", hotspots,
-                       f"diffuser.T={spec['diffusion_steps']}"]
-        else:
-            command = [sys.executable, str(source / "scripts/run_inference.py"), *common,
-                       f"inference.input_pdb={target}", f"contigmap.contigs=[{spec['contig']}]", hotspots,
-                       "denoiser.noise_scale_ca=0", "denoiser.noise_scale_frame=0"]
-    elif backend in {"rfd4_proteina", "rfd4_proteina_partial"}:
+    if backend in {"rfd4_proteina", "rfd4_proteina_partial"}:
         import yaml
         from atomworks.io.parser import parse
         from atomworks.io.utils.io_utils import to_cif_file

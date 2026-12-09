@@ -1003,10 +1003,22 @@ class FlywheelStore:
                 verification_status=verification_status,
             )
 
-    def top_candidates_locked(self, db: sqlite3.Connection, target_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+    def top_candidates_locked(
+        self,
+        db: sqlite3.Connection,
+        target_id: str,
+        *,
+        limit: int = 50,
+        prefer_verified_5seed: bool = False,
+    ) -> list[dict[str, Any]]:
+        order_sql = (
+            "CASE WHEN COUNT(DISTINCT p.seed) >= 5 THEN 1 ELSE 0 END DESC, ipsae_worst DESC, ipsae_mean DESC"
+            if prefer_verified_5seed
+            else "ipsae_worst DESC, ipsae_mean DESC"
+        )
         rows = db.execute(
-            """
-            SELECT c.*, COUNT(p.prediction_id) AS n_seeds,
+            f"""
+            SELECT c.*, COUNT(DISTINCT p.seed) AS n_seeds,
                    AVG(p.ipsae_min) AS ipsae_mean,
                    MIN(p.ipsae_min) AS ipsae_worst,
                    MAX(p.ipsae_min) AS ipsae_best
@@ -1014,16 +1026,27 @@ class FlywheelStore:
             JOIN predictions p ON c.candidate_id = p.candidate_id
             WHERE c.target_id=? AND c.t0_pass=1 AND p.ipsae_min IS NOT NULL
             GROUP BY c.candidate_id
-            ORDER BY ipsae_worst DESC, ipsae_mean DESC
+            ORDER BY {order_sql}
             LIMIT ?
             """,
             (target_id, int(limit)),
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def top_candidates(self, target_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+    def top_candidates(
+        self,
+        target_id: str,
+        *,
+        limit: int = 50,
+        prefer_verified_5seed: bool = False,
+    ) -> list[dict[str, Any]]:
         with closing(self._connect()) as db:
-            return self.top_candidates_locked(db, target_id, limit=limit)
+            return self.top_candidates_locked(
+                db,
+                target_id,
+                limit=limit,
+                prefer_verified_5seed=prefer_verified_5seed,
+            )
 
     def map_elites_grid(self, target_id: str, *, limit_clusters: int = 20) -> list[dict[str, Any]]:
         """Return MAP-Elites Pareto leaders: best unique sequence per cluster niche.

@@ -225,7 +225,7 @@ describe("Protein Studio vNext (restored authentic style)", () => {
                 mode: "PARTIAL_DIFFUSION",
                 display_name: "RFD4 Partial Diffusion",
                 compute_stage: "gen",
-                environment: "protein.rfdiffusion.v1",
+                environment: "protein.rfd4.v1",
                 molecule_types: ["VHH", "MINI_BINDER"],
                 active_arms: 2,
                 total_arms: 3,

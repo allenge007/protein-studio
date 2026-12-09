@@ -125,3 +125,41 @@ def test_dashboard_settings_http_get_and_post(tmp_path: Path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_worker_hot_reloads_max_concurrent_and_interval_from_settings(tmp_path: Path):
+    from types import SimpleNamespace
+    from src.cli import _sync_worker_runtime_settings
+    from src.worker.runner import RunnerConfig
+
+    save_local_settings(tmp_path, {"worker_max_concurrent": 16, "worker_interval_sec": 15.0})
+    fake_runner = SimpleNamespace(config=RunnerConfig(root_dir=tmp_path / "runs/_flywheel", max_concurrent=16))
+
+    # User lowers max_concurrent to 8 in settings.yaml -> picked up immediately on next cycle
+    save_local_settings(tmp_path, {"worker_max_concurrent": 8, "worker_interval_sec": 10.0})
+    new_iv, changes = _sync_worker_runtime_settings(
+        tmp_path,
+        fake_runner,  # type: ignore[arg-type]
+        cli_max_concurrent=None,
+        cli_interval_sec=None,
+        cur_interval_sec=15.0,
+    )
+    assert fake_runner.config.max_concurrent == 8
+    assert new_iv == 10.0
+    assert changes == {
+        "max_concurrent": {"old": 16, "new": 8},
+        "interval_sec": {"old": 15.0, "new": 10.0},
+    }
+
+    # Explicit CLI overrides must not be overwritten by settings.yaml
+    save_local_settings(tmp_path, {"worker_max_concurrent": 4, "worker_interval_sec": 30.0})
+    new_iv2, changes2 = _sync_worker_runtime_settings(
+        tmp_path,
+        fake_runner,  # type: ignore[arg-type]
+        cli_max_concurrent=8,
+        cli_interval_sec=10.0,
+        cur_interval_sec=10.0,
+    )
+    assert fake_runner.config.max_concurrent == 8
+    assert new_iv2 == 10.0
+    assert changes2 is None

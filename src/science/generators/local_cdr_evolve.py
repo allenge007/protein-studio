@@ -257,6 +257,8 @@ def advance_evolution_round(
     noise_band: float = 0.008,
     max_rounds: int = 3,
     round_idx: int = 1,
+    stagnant_rounds: int = 0,
+    stagnant_limit: int = 1,
 ) -> dict[str, Any]:
     """Compete parents and evaluated variants on identical ipSAE_min, keeping global Top-K."""
     prev_best = max((float(p["ipsae_min"]) for p in parents), default=0.0)
@@ -272,13 +274,15 @@ def advance_evolution_round(
     survivors = ranked[:keep_top]
     new_best = float(survivors[0]["ipsae_min"]) if survivors else 0.0
     delta_best = new_best - prev_best
+    new_stagnant = 0 if delta_best >= noise_band else (int(stagnant_rounds) + 1)
+    eff_stag_limit = max(1, int(stagnant_limit))
 
     early_stop = False
     stop_reason = None
     if round_idx >= max_rounds:
         early_stop = True
         stop_reason = "MAX_ROUNDS_REACHED"
-    elif delta_best < noise_band:
+    elif new_stagnant >= eff_stag_limit:
         early_stop = True
         stop_reason = "BELOW_NOISE_BAND_HANDOFF_PARTIAL_DIFFUSION"
 
@@ -287,6 +291,7 @@ def advance_evolution_round(
         "prev_best_ipsae": round(prev_best, 4),
         "new_best_ipsae": round(new_best, 4),
         "delta_best_ipsae": round(delta_best, 4),
+        "stagnant_rounds": new_stagnant,
         "survivors": survivors,
         "early_stop": early_stop,
         "stop_reason": stop_reason,

@@ -189,6 +189,36 @@ def build_status_summary(
     return res
 
 
+def _sync_worker_runtime_settings(
+    project: Path,
+    runner: FlywheelRunner,
+    *,
+    cli_max_concurrent: int | None,
+    cli_interval_sec: float | None,
+    cur_interval_sec: float,
+) -> tuple[float, dict[str, Any] | None]:
+    """Hot-reload worker.max_concurrent and worker.interval_sec from configs/local/settings.yaml."""
+    if cli_max_concurrent is not None and cli_interval_sec is not None:
+        return cur_interval_sec, None
+    try:
+        live_cfg = load_local_settings(project)
+    except Exception:
+        return cur_interval_sec, None
+    changes: dict[str, Any] = {}
+    if cli_max_concurrent is None:
+        new_mc = int(live_cfg["worker"]["max_concurrent"])
+        if int(runner.config.max_concurrent) != new_mc:
+            changes["max_concurrent"] = {"old": int(runner.config.max_concurrent), "new": new_mc}
+            runner.config.max_concurrent = new_mc
+    new_iv = cur_interval_sec
+    if cli_interval_sec is None:
+        cand_iv = float(live_cfg["worker"]["interval_sec"])
+        if abs(cand_iv - cur_interval_sec) > 1e-6:
+            changes["interval_sec"] = {"old": cur_interval_sec, "new": cand_iv}
+            new_iv = cand_iv
+    return new_iv, (changes or None)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="pdesign", description="Pi-native Protein Design Autonomous Research CLI")
     p.add_argument("--project", type=Path, default=Path.cwd())
@@ -549,6 +579,15 @@ def main(argv: list[str] | None = None) -> None:
         print(json.dumps({"startup_reconcile": reconcile}, ensure_ascii=False), flush=True)
         while not stop_flag:
             cycle += 1
+            eff_interval_sec, reloaded_cfg = _sync_worker_runtime_settings(
+                project,
+                runner,
+                cli_max_concurrent=args.max_concurrent,
+                cli_interval_sec=args.interval_sec,
+                cur_interval_sec=eff_interval_sec,
+            )
+            if reloaded_cfg:
+                print(json.dumps({"cycle": cycle, "settings_reloaded": reloaded_cfg}, ensure_ascii=False), flush=True)
             try:
                 tick_res = runner.tick()
                 print(json.dumps({"cycle": cycle, **tick_res}, ensure_ascii=False), flush=True)

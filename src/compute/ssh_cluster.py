@@ -458,11 +458,6 @@ def dashboard_html(payload):
     return template.replace("__CLUSTER_STATE__", data)
 
 
-def render_minimalist_cluster_html(nodes, recommendation, out_path):
-    atomic_write(out_path, dashboard_html({"cluster_name": "GPU Cluster", "updated_at": datetime.now(timezone.utc).isoformat(),
-                                         "nodes": [asdict(n) for n in nodes], "recommended_allocation": recommendation}))
-
-
 class ClusterMonitor:
     def __init__(self, cfg, output_dir=None, mock=False, min_vram=None):
         self.cfg, self.output_dir, self.mock = cfg, output_dir, mock

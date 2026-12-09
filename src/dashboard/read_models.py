@@ -98,21 +98,30 @@ def build_active_jobs_by_stage(store: FlywheelStore) -> dict[str, Any]:
         WHERE status IN ('QUEUED', 'DISPATCHING', 'RUNNING')
         """
     )
-    total = {"running": 0, "queued": 0}
+    total = {"running": 0, "queued": 0, "hub_waiting": 0}
     by_stage: dict[str, dict[str, int]] = {
         "generation": {"running": 0, "queued": 0},
         "referee_eval": {"running": 0, "queued": 0},
         "other": {"running": 0, "queued": 0},
     }
     by_target: dict[str, dict[str, Any]] = {}
+    _HUB_WAITING_STATES = {"QUEUED", "DISPATCHING", "ENV_PREPARING", "SUBMITTING"}
 
     for r in rows:
-        st = "running" if str(r["status"]).upper() == "RUNNING" else "queued"
+        raw_st = str(r["status"]).upper()
         tid = str(r["target_id"] or "")
         try:
             payload = json.loads(r.get("payload_json") or "{}")
         except json.JSONDecodeError:
             payload = {}
+        hub_st = str(payload.get("hub_status") or "").upper()
+        if raw_st == "RUNNING" and hub_st in _HUB_WAITING_STATES:
+            st = "queued"
+            total["hub_waiting"] += 1
+        elif raw_st == "RUNNING":
+            st = "running"
+        else:
+            st = "queued"
         kind = str(payload.get("kind") or "")
         if is_eval_job_kind(kind):
             stage = "referee_eval"
